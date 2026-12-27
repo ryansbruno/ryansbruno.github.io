@@ -27,7 +27,7 @@ a{color:var(--ink)}
 .top span{flex:1;color:var(--dim);font-size:13px;min-width:0}
 .top button{padding:6px 12px;font-size:14px}
 .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
-.card{width:100%;max-width:min(100%,calc(100dvh - 455px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.card{width:100%;max-width:min(100%,calc(100dvh - 485px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .card.new{border-color:var(--skip)}.card.keep{border-color:var(--keep)}.card.cut{border-color:var(--cut)}
 .card.back{transition:transform .2s}
 .verdict{height:24px;font-weight:600;text-align:center;font-size:15px;margin-bottom:8px;color:var(--dim)}
@@ -41,7 +41,7 @@ a{color:var(--ink)}
 #prog::-moz-range-track{height:5px;border-radius:3px;background:linear-gradient(to right,var(--ink) var(--p),var(--line) var(--p))}
 #prog::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-6.5px;border-radius:50%;background:var(--ink);border:0}
 #prog::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--ink);border:0}
-.where{font-size:13px;color:var(--dim);text-align:center;line-height:1.35;min-height:18px}
+.where.next{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.where{font-size:13px;color:var(--dim);text-align:center;line-height:1.35;min-height:18px}
 .acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .acts button{padding:10px 4px;font-weight:600;font-size:15px}
 #cut{color:var(--cut)}#keep{color:var(--keep)}#skip{color:var(--skip)}#shuf[aria-pressed=true]{border-color:var(--keep);color:var(--keep)}
@@ -96,6 +96,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
   <div class="seek"><span id="t0">0:00</span><input id="prog" type="range" min="0" max="1" value="0" step="1000" aria-label="Position in the song" disabled><span id="t1">0:00</span></div>
   <div class="acts"><button id="cut">← Remove</button><button id="skip">Skip</button><button id="keep">Finish →</button></div>
   <div class="where" id="where"></div>
+  <div class="where next" id="next"></div>
   <div class="row"><button id="pp">Pause</button><button id="shuf" aria-pressed="false">Shuffle: off</button><button id="add">Add to…</button><button id="here" hidden>Play in this browser</button><a id="link" target="_blank" rel="noopener" hidden>Open in Spotify</a></div>
   <div class="toast"><span id="msg" role="status"></span><button id="undo" hidden>Undo</button></div>
 </main>
@@ -285,6 +286,10 @@ async function poll(){
   try{const p=await getState();if(drag||busy)return;const n=p?toSong(p.item):null;
     /* the last song of a batch ended by itself: send the next batch */
     if(atEnd(cur)&&(!n||(n.uri!==cur.uri&&place(n)<0)||(n.uri===cur.uri&&!p.is_playing&&p.progress_ms<1000&&play&&play.is_playing))){cur=null;await nextBatch();return}
+    if(sess&&p&&Date.now()-sess.since>2500){
+      if((p.shuffle_state||p.smart_shuffle)&&sess.fixed<2){sess.fixed++;api('PUT','/me/player/shuffle?state=false').catch(()=>{});if(p.smart_shuffle&&sess.fixed===2)say('Spotify’s own Smart Shuffle is on, so songs may play out of order. Turn it off in the Spotify app, then choose your songs again.')}
+      if(n&&place(n)<0){if(++sess.away>=3)dropSess()}else sess.away=0;
+    }
     play=p;stamp=Date.now();draw(n);
     if(n&&p.is_playing&&blocked.has(n.key)&&isNew(n)&&skippedFor!==n.uri){skippedFor=n.uri;say(`Skipped “${n.title}”, which you blocked.`);await api('POST','/me/player/next');setTimeout(poll,900)}else if(n&&skippedFor&&n.uri!==skippedFor)skippedFor=null}
   catch(e){if(LS.get('tok'))note(e.message)}
@@ -300,7 +305,8 @@ function draw(s){
   showButtons();
   $('link').hidden=!(s&&s.url);if(s&&s.url)$('link').href=s.url;
 }
-function showButtons(){const f=isNew(cur);$('cut').textContent=f?'← Block':'← Remove';$('skip').textContent=f?'Not now':'Skip';$('keep').textContent=f?'Add →':'Finish →';$('card').classList.toggle('new',f);showWhere();if(!drag&&!busy)look(0)}
+function showNext(){const i=place(cur),r=i>=0?sess.batch[i+1]:null;$('next').textContent=r?`Up next: ${r[2]} · ${r[3][0]||''}`:''}
+function showButtons(){showNext();const f=isNew(cur);$('cut').textContent=f?'← Block':'← Remove';$('skip').textContent=f?'Not now':'Skip';$('keep').textContent=f?'Add →':'Finish →';$('card').classList.toggle('new',f);showWhere();if(!drag&&!busy)look(0)}
 /* says what Remove would do to the song on the card */
 function showWhere(){
   const w=$('where');if(!cur){w.textContent='';return}if(!idx||!idx.done){w.textContent='Checking where this song is saved…';return}
@@ -344,7 +350,7 @@ async function act(kind){
   if(kind==='cut'&&!fresh){
     if(!LS.get('ready')){say('Choose which playlists to clean first.');look(0);chooseLists();return}
     if(s.type!=='track'||!s.uri.startsWith('spotify:track:')){say('Only regular Spotify songs can be removed here.');look(0);return}
-    LS.set('queue',[...LS.get('queue',[]),s]);if(sess)sess.gone.add(s.key);
+    LS.set('queue',[...LS.get('queue',[]),s]);if(sess){sess.gone.add(s.key);keepSess()}
   }
   busy=true;for(const b of ['cut','skip','keep'])$(b).disabled=true;$('verdict').textContent='Skipping…';
   if(kind==='cut'&&!fresh)drain();
@@ -370,13 +376,13 @@ $('shuf').onclick=async()=>{
   try{
     if(sess){
       const s=sess,i=place(cur),now=i>=0?s.batch[i]:null,old=[s.batch,s.rest,s.shuffled,s.smart],left=[...s.batch.slice(i+1),...s.rest].filter(r=>!r[7]);if(smart)say('Finding songs you don’t have…');
-      s.rest=on?mix(left):left.sort((a,b)=>s.order.get(a[1])-s.order.get(b[1]));s.shuffled=on;s.smart=smart;s.found=0;
+      s.rest=on?spread(left):left.sort((a,b)=>s.order.get(a[1])-s.order.get(b[1]));s.shuffled=on;s.smart=smart;s.found=0;
       let ok=false;try{ok=await nextBatch(now,play?play.progress_ms+(play.is_playing?Date.now()-stamp:0):0)}finally{if(!ok&&sess)[s.batch,s.rest,s.shuffled,s.smart]=old}
       if(!ok){showShuffle();$('shuf').disabled=!cur;return}
     }else{await api('PUT','/me/player/shuffle?state='+on);if(play)play.shuffle_state=on;setTimeout(poll,700)}
     say(smart?(sess&&sess.found?`Smart shuffle is on, with ${sess.found} songs you don’t have mixed in.`:'Smart shuffle is on, but I couldn’t find new songs by these artists.'):on?(sess?'Shuffle is on. Press again for smart shuffle.':'Shuffle is on. For smart shuffle, choose songs in Filter first, or turn on Smart Shuffle in the Spotify app.'):'Shuffle is off. Songs play in list order.');
   }catch(e){say(explain(e))}
-  showShuffle();$('shuf').disabled=!cur;
+  showShuffle();showNext();$('shuf').disabled=!cur;
 };
 $('bOpen').onclick=()=>{location.href='spotify:'};
 
@@ -413,7 +419,7 @@ async function chooseLists(){
 }
 /* ---------- filter: choose which songs to go through ---------- */
 let sess=null;
-const BLANK={from3:[],match:'any',sorted:'',artist:'',album:'',title:'',from:'',to:'',added:'',order:'shuffle'};
+const BLANK={from3:[],sorted:'',artist:'',album:'',title:'',from:'',to:'',added:'',order:'shuffle'};
 /* the lists offered in Filter: Liked Songs plus the main playlists, or every playlist if those aren't found */
 function choices(){const L=Object.entries(idx.lists).map(([id,l])=>[id,l.name]),main=L.filter(x=>/^pop\b|nger/i.test(x[1]));return[['liked','Liked Songs'],...(main.length?main:L)]}
 function matches(f){
@@ -422,12 +428,12 @@ function matches(f){
   /* places = every playlist plus Liked Songs; a song is matched by title and artist, so album and single copies count as one song */
   const places={liked:idx.liked.songs};for(const [id,l] of Object.entries(idx.lists))places[id]=l.songs;
   const isIn=new Map();for(const id in places)for(const r of places[id])if(r[0]){let m=isIn.get(r[1]);if(!m)isIn.set(r[1],m=new Set());m.add(id)}
-  /* picked = the chosen lists. any: in at least one; all: in every one; only: in every one and in none of the other choices */
+  /* picked = the chosen lists: a song must be in every one of them and in none of the other choices */
   const picked=f.from3.filter(id=>places[id]),others=choices().map(c=>c[0]).filter(id=>!picked.includes(id));
   const src=picked.length?picked.map(id=>places[id]):[...Object.values(idx.lists).map(l=>l.songs),idx.liked.songs];
   for(const songs of src)for(const r of songs){
     if(!r[0].startsWith('spotify:track:')||seen.has(r[1]))continue;
-    if(picked.length&&f.match!=='any'){const m=isIn.get(r[1]);if(!picked.every(id=>m.has(id))||(f.match==='only'&&others.some(id=>m.has(id))))continue}
+    if(picked.length){const m=isIn.get(r[1]);if(!picked.every(id=>m.has(id))||others.some(id=>m.has(id)))continue}
     if(f.sorted&&(f.sorted==='yes')!==sorted.has(r[1]))continue;
     if(ar&&!r[3].some(a=>a.toLowerCase().includes(ar)))continue;
     if(al&&!r[4].toLowerCase().includes(al))continue;
@@ -447,14 +453,13 @@ async function choosePlay(){
   const sel=o=>{const s=document.createElement('select');for(const [v,t] of o){const x=document.createElement('option');x.value=v;x.textContent=t;s.append(x)}return s};
   const inp=(p,type)=>{const i=document.createElement('input');i.placeholder=p;i.autocomplete='off';if(type)i.inputMode=type;return i};
   const sugg=k=>{const d=document.createElement('datalist');d.id='d-'+k;box.append(d);el[k].setAttribute('list',d.id);return d};
-  const wh=document.createElement('div');wh.className='w';const hint=document.createElement('div');hint.className='hint';hint.textContent='Playlists: pick one or more';
+  const wh=document.createElement('div');wh.className='w';const hint=document.createElement('div');hint.className='hint';hint.textContent='Playlists: pick one for songs that are only there. Pick two or three for songs that are in all of the ones you pick.';
   const chips=document.createElement('div');chips.className='chips';wh.append(hint,chips);box.append(wh);const paint=[];
   for(const [id,name] of choices()){
     const b=btn('',()=>{f.from3=f.from3.includes(id)?f.from3.filter(x=>x!==id):[...f.from3,id];paint.forEach(x=>x());count()});
     paint.push(()=>{const on=f.from3.includes(id);b.className=on?'in':'';b.setAttribute('aria-pressed',on);b.textContent=(on?'✓ ':'')+name});chips.append(b);
   }
-  add('match','Show songs that are',sel([['any','In any of the ones I picked'],['all','In all of the ones I picked'],['only','Only in the ones I picked, not the others']]),true);
-  paint.push(()=>{el.match.parentElement.hidden=!f.from3.length});paint.forEach(x=>x());
+  paint.forEach(x=>x());
   add('sorted','Sorted or not',sel([['','Both'],['no','Not sorted yet'],['yes','Already sorted']]),true);
   add('artist','Artist',inp('Any artist'),true);add('album','Album',inp('Any album'),true);add('title','Song title contains',inp('Any title'),true);
   add('from','Released from',inp('Year','numeric'));add('to','Released up to',inp('Year','numeric'));
@@ -468,25 +473,30 @@ async function choosePlay(){
   $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),go);count();
 }
 const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+/* a random order, then nudged so one artist doesn't come up twice within three songs, when there's a choice */
+function spread(rows){const a=mix(rows),w=r=>r&&(r[3][0]||'').toLowerCase();for(let i=1;i<a.length;i++){const near=[1,2,3].map(d=>w(a[i-d]));if(!near.includes(w(a[i])))continue;for(let j=i+1;j<Math.min(a.length,i+60);j++)if(!near.includes(w(a[j]))){[a[i],a[j]]=[a[j],a[i]];break}}return a}
+/* the list being played is remembered, so a reload doesn't lose it */
+const keepSess=()=>dbSet('sess',sess).catch(()=>{});
+function dropSess(){sess=null;note('');keepSess()}
 function playSongs(rows,f){
-  const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?mix(rows):[...rows];
-  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(f.match==='any'?' or ':' and ')&&(f.match==='only'?'Only ':'')+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(f.match==='any'?' or ':' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
-  sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',found:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
+  const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?spread(rows):[...rows];
+  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&'Only '+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
+  sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',found:0,since:Date.now(),fixed:0,away:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
 }
 /* Spotify takes a limited number of songs at once, so send 100 at a time */
 async function nextBatch(now,at){
   const s=sess;s.rest=s.rest.filter(r=>!s.gone.has(r[1]));
-  if(!s.rest.length&&!now){sess=null;note('');say(`That’s every song in ${s.name}.`);return false}
+  if(!s.rest.length&&!now){dropSess();say(`That’s every song in ${s.name}.`);return false}
   const {devices}=await api('GET','/me/player/devices');
   const d=devices.find(x=>x.is_active)||devices.find(x=>x.id===sdkId)||devices.find(x=>x.type===(mobile?'Smartphone':'Computer'))||devices[0];
   if(!d){say(mobile?'Open the Spotify app first, then come back and choose again.':'Open Spotify first, or press “Play in this browser”.');return false}
   const room=now?99:100,take=s.smart?Math.floor(room*.8):room,own=s.rest.slice(0,take);let mixed=own;
   if(s.smart&&own.length){const extra=await suggest(own,Math.max(1,Math.floor(own.length/4)));if(sess!==s)return false;s.found=extra.length;const gap=Math.max(2,Math.min(4,Math.floor(own.length/(extra.length||1))));mixed=[];own.forEach((r,i)=>{mixed.push(r);if((i+1)%gap===0&&extra.length)mixed.push(extra.shift())});mixed.push(...extra)}
   const q=[...(now?[now]:[]),...mixed];
+  await api('PUT','/me/player/shuffle?state=false&device_id='+encodeURIComponent(d.id)).catch(()=>{});
   await api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:q.map(r=>r[0]),...(now&&at>0?{position_ms:Math.floor(at)}:{})});
   s.batch=q;s.rest=s.rest.slice(take);
-  await api('PUT','/me/player/shuffle?state=false&device_id='+encodeURIComponent(d.id)).catch(()=>{});
-  note(s.name);setTimeout(poll,900);return true;
+  s.since=Date.now();s.fixed=0;keepSess();note(s.name);setTimeout(poll,900);return true;
 }
 const place=s=>sess&&s?sess.batch.findIndex(r=>s.uris.includes(r[0])||r[1]===s.key):-1;
 const atEnd=s=>sess&&sess.batch.length&&place(s)===sess.batch.length-1;
@@ -533,7 +543,7 @@ function note(m){$('status').textContent=m}
 function showSetup(err){$('app').hidden=true;$('setup').hidden=false;$('redir').textContent=REDIRECT;const known=(location.hash.match(/^#id=([0-9a-f]{32})$/i)||[])[1]||LS.get('cid','');$('cid').value=known;$('how').hidden=!!known;$('serr').textContent=err||''}
 $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(c)){$('how').hidden=false;$('serr').textContent='A Client ID is 32 letters and numbers. Check that you copied all of it.';return}login(c)};
 function startIndex(){indexReady=buildIndex().then(()=>{idx.done=true;showButtons()});indexReady.then(()=>{if(!LS.get('ready'))chooseLists();if(LS.get('queue',[]).length)drain()}).catch(e=>{if(LS.get('tok'))note('Couldn’t read your playlists: '+e.message)})}
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();poll();setInterval(poll,3000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();if(idx&&idx.done&&LS.get('queue',[]).length)drain()}});
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(poll,3000)});document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();if(idx&&idx.done&&LS.get('queue',[]).length)drain()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
