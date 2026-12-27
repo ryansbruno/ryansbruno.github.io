@@ -172,6 +172,7 @@ async function buildIndex(){
   idx={user:me.id,lists:{},liked:old.liked};
   const pls=[];await pages('/me/playlists',50,p=>{if(p&&p.owner&&p.owner.id===me.id)pls.push(p)});
   for(const p of pls){
+    if(p.name===BAK){if(!LS.get('bak'))LS.set('bak',p.id);bakSeen.add(p.id);continue}
     const o=old.lists[p.id];
     if(o&&o.snap===p.snapshot_id){idx.lists[p.id]={...o,name:p.name};continue}
     const songs=[];
@@ -190,7 +191,51 @@ const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries
 
 /* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
 let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray(a))sorted=new Set([...a,...sorted])});
-async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);await dbSet('sorted',[...sorted])}
+async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();showBak()}
+
+/* ---------- backup: sorted songs are copied to a private playlist, so every device shares one list ---------- */
+const BAK='Song Swipe: sorted songs',bakSeen=new Set(),uriOf=new Map();
+/* synced: what this device and the playlist agreed on last time, as [key, uri] */
+let synced=new Map();const syncedReady=dbGet('synced').then(a=>{if(Array.isArray(a))synced=new Map([...a,...synced])});
+let pushT=null,pushing=null,bakErr='';
+const pushSoon=()=>{if(LS.get('bak')){clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),2500)}};
+function push(){return pushing=(pushing||Promise.resolve()).catch(()=>{}).then(push1)}
+async function push1(){
+  await sortedReady;await syncedReady;const id=LS.get('bak');if(!id||!idx||!idx.done)return;
+  const find=new Map(uriOf);for(const L of allRows())for(const r of L)if(r[0].startsWith('spotify:track:')&&!find.has(r[1]))find.set(r[1],r[0]);
+  const add=[...sorted].filter(k=>!synced.has(k)&&(find.get(k)||'').startsWith('spotify:track:')),del=[...synced.keys()].filter(k=>!sorted.has(k));
+  try{
+    for(let i=0;i<add.length;i+=100){const part=add.slice(i,i+100);await api('POST',`/playlists/${id}/items`,{uris:part.map(k=>find.get(k))});for(const k of part)synced.set(k,find.get(k));await dbSet('synced',[...synced])}
+    for(let i=0;i<del.length;i+=100){const part=del.slice(i,i+100);await api('DELETE',`/playlists/${id}/items`,{items:part.map(k=>({uri:synced.get(k)}))});for(const k of part)synced.delete(k);await dbSet('synced',[...synced])}
+    bakErr='';
+  }catch(e){bakErr=e.message;showBak();throw e}
+  showBak();
+}
+/* brings in what other devices sorted or unsorted, then sends this device's changes */
+async function pull(){
+  await sortedReady;await syncedReady;const id=LS.get('bak');if(!id)return;
+  if(!bakSeen.has(id)){LS.del('bak');synced=new Map();await dbSet('synced',[]);const other=[...bakSeen][0];if(!other){showBak();return}LS.set('bak',other);return pull()}
+  const known=new Map([...synced].map(([k,u])=>[u,k])),far=new Map();
+  await pages(`/playlists/${id}/items?fields=${encodeURIComponent('total,items(added_at,item(uri,name,artists(name)),track(uri,name,artists(name)))')}`,100,x=>{const t=x&&(x.item||x.track);if(t&&t.uri)far.set(known.get(t.uri)||row(t)[1],t.uri)});
+  /* a playlist that suddenly lost most of its songs was probably cleared by hand: never unsort because of that */
+  if(far.size<synced.size/2)synced=new Map();
+  for(const [k,u] of far)if(!synced.has(k)){sorted.add(k);synced.set(k,u)}
+  for(const k of [...synced.keys()])if(!far.has(k)){synced.delete(k);sorted.delete(k)}
+  await dbSet('sorted',[...sorted]);await dbSet('synced',[...synced]);await push();
+}
+async function backUp(){
+  dialog('Backing up','Copying your sorted songs to a private playlist…');
+  try{await indexReady;if(!LS.get('bak')){const p=await api('POST','/me/playlists',{name:BAK,public:false,description:'Song Swipe keeps the songs you’ve sorted here, so all your devices know. Please leave it as it is.'});LS.set('bak',p.id);bakSeen.add(p.id)}await push();$('dT').textContent='Backed up';$('dP').textContent=`${synced.size} sorted song${synced.size===1?' is':'s are'} safe in a private playlist called “${BAK}”. New ones are added as you go, and your other devices pick them up when you open Song Swipe there.`}
+  catch(e){$('dT').textContent='That didn’t work';$('dP').textContent=explain(e);$('dB').append(btn('Try again',backUp,true))}
+  $('dB').append(closeB());
+}
+/* asked once when there is something to lose, then again only after 50 more songs */
+function showBak(){
+  if(LS.get('bak')||!(idx&&idx.done)||!sorted.size||$('dlg').open||!LS.get('ready'))return;const no=LS.get('bakNo',-1);if(no>=0?sorted.size<no+50:!atStart&&sorted.size<10)return;
+  dialog('Keep your sorted songs safe?',`You’ve sorted ${sorted.size} song${sorted.size===1?'':'s'}, and only this device knows. Song Swipe can keep the list in a private playlist in your Spotify, so your other devices know too.`);
+  $('dB').append(btn('Back up to Spotify',backUp,true),btn('Not now',()=>{LS.set('bakNo',sorted.size);$('dlg').close()}));
+}
+let atStart=false;
 
 /* ---------- new songs: ones that are in none of your playlists or Liked Songs ---------- */
 let blocked=new Map();const blockedReady=dbGet('blocked').then(a=>{if(Array.isArray(a))blocked=new Map([...a,...blocked])});
@@ -415,6 +460,7 @@ async function chooseLists(){
   dialog('Which playlists should be cleaned?','Swiping left removes a song from your Liked Songs and every ticked playlist. Untick any you want left alone.');
   const off=new Set(LS.get('protect',[]));
   for(const [id,l] of Object.entries(idx.lists)){const c=document.createElement('input');c.type='checkbox';c.checked=!off.has(id);c.onchange=()=>c.checked?off.delete(id):off.add(id);line(l.name,l.songs.length+' songs',c,true)}
+  line(LS.get('bak')?`${synced.size} sorted songs backed up`:`${sorted.size} sorted songs, only on this device`,LS.get('bak')?(bakErr?'The latest ones aren’t saved yet':'In a private playlist, shared by all your devices'):'Back them up so every device knows',btn(LS.get('bak')?'Back up now':'Back up',backUp));
   $('dB').append(btn('Save',()=>{LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
 }
 /* ---------- filter: choose which songs to go through ---------- */
@@ -542,8 +588,8 @@ function note(m){$('status').textContent=m}
 /* ---------- start ---------- */
 function showSetup(err){$('app').hidden=true;$('setup').hidden=false;$('redir').textContent=REDIRECT;const known=(location.hash.match(/^#id=([0-9a-f]{32})$/i)||[])[1]||LS.get('cid','');$('cid').value=known;$('how').hidden=!!known;$('serr').textContent=err||''}
 $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(c)){$('how').hidden=false;$('serr').textContent='A Client ID is 32 letters and numbers. Check that you copied all of it.';return}login(c)};
-function startIndex(){indexReady=buildIndex().then(()=>{idx.done=true;showButtons()});indexReady.then(()=>{if(!LS.get('ready'))chooseLists();if(LS.get('queue',[]).length)drain()}).catch(e=>{if(LS.get('tok'))note('Couldn’t read your playlists: '+e.message)})}
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(poll,3000)});document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();if(idx&&idx.done&&LS.get('queue',[]).length)drain()}});
+function startIndex(){indexReady=buildIndex().then(async()=>{idx.done=true;showButtons();await pull().catch(e=>{bakErr=e.message});atStart=true;showBak();atStart=false});indexReady.then(()=>{if(!LS.get('ready'))chooseLists();if(LS.get('queue',[]).length)drain()}).catch(e=>{if(LS.get('tok'))note('Couldn’t read your playlists: '+e.message)})}
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(poll,3000)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(LS.get('bak')&&pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();if(idx&&idx.done&&LS.get('queue',[]).length)drain()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
