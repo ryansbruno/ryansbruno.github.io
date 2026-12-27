@@ -187,7 +187,7 @@ async function buildIndex(){
 const saveIdx=()=>dbSet('idx-'+idx.user,idx);
 const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries(idx.lists).filter(([id])=>!off.has(id))};
 
-/* ---------- sorted songs: ones finished with a right swipe or added to a playlist here ---------- */
+/* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
 let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray(a))sorted=new Set([...a,...sorted])});
 async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);await dbSet('sorted',[...sorted])}
 
@@ -311,7 +311,7 @@ async function act(kind){
   }
   busy=true;for(const b of ['cut','skip','keep'])$(b).disabled=true;$('verdict').textContent='Skipping…';
   if(kind==='cut')drain();
-  try{await advance(s)}catch(e){say(explain(e))}
+  try{await advance(s);if(kind==='skip'&&!sorted.has(s.key)){mark(s.key,true);say(`Skipped “${s.title}”. Marked as sorted.`,null,()=>{mark(s.key,false);say(`“${s.title}” is unsorted again.`)})}}catch(e){say(explain(e))}
   busy=false;look(0);poll();
 }
 function explain(e){return e.reason==='NO_ACTIVE_DEVICE'||e.status===404?'Spotify isn’t active. Open Spotify, press play, then come back.':e.reason==='PREMIUM_REQUIRED'?'Spotify only allows this with Premium.':e.message}
