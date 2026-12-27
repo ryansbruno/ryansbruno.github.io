@@ -63,6 +63,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
 .item{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
 .item span{flex:1;min-width:0;overflow-wrap:anywhere}.item small{display:block;color:var(--dim)}
 .item input{width:22px;height:22px;accent-color:var(--keep)}.item button{padding:6px 12px}
+.tall[open]{height:88dvh;max-height:88dvh;display:flex;flex-direction:column}.tall .list{flex:1;max-height:none;overscroll-behavior:contain}.tall input{width:100%;min-height:44px;margin-bottom:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px;font-size:16px;color:var(--ink)}.song{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px;overflow-wrap:anywhere}.song small{display:block;color:var(--dim);font-size:13px}.song.on{color:var(--keep)}
 @media(prefers-reduced-motion:reduce){.card.back{transition:none}}
 </style>
 </head>
@@ -85,7 +86,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
 </main>
 
 <main id="app" class="app" hidden>
-  <div class="top"><span id="status" role="status"></span><button id="bPlay">Filter</button><button id="bLists">Playlists</button><button id="bHist">Removed</button></div>
+  <div class="top"><span id="status" role="status"></span><button id="songs">Songs</button><button id="bPlay">Filter</button><button id="bLists">Playlists</button><button id="bHist">Removed</button></div>
   <div class="stage">
     <div id="empty" class="empty"><h2>Nothing is playing</h2><p>Open Spotify and start a song, or pick what to go through here.</p>
       <div class="row"><button id="bOpen">Open Spotify</button><button id="bPick" class="main">Choose songs</button></div></div>
@@ -450,7 +451,7 @@ function startSdk(){
 $('here').onclick=async()=>{say('Starting the player…');try{const id=await startSdk();if(cur){await api('PUT','/me/player',{device_ids:[id],play:true});say('Playing in this browser.')}else{say('Ready. Choose what to play.');choosePlay()}setTimeout(poll,900)}catch(e){say(explain(e))}};
 
 /* ---------- dialogs ---------- */
-function dialog(t,p){$('dT').textContent=t;$('dP').textContent=p;$('dL').replaceChildren();$('dB').replaceChildren();if(!$('dlg').open)$('dlg').showModal()}
+function dialog(t,p){$('dT').textContent=t;$('dP').textContent=p;$('dL').replaceChildren();$('dB').replaceChildren();$('dlg').className='';$('dL').onscroll=null;$('sq')?.remove();if(!$('dlg').open)$('dlg').showModal()}
 function btn(txt,fn,main){const b=document.createElement('button');b.textContent=txt;if(main)b.className='main';b.onclick=fn;return b}
 function line(text,small,ctrl,label){const d=document.createElement(label?'label':'div');d.className='item';const s=document.createElement('span');s.textContent=text;if(small){const m=document.createElement('small');m.textContent=small;s.append(m)}d.append(s,ctrl);$('dL').append(d)}
 const closeB=()=>btn('Close',()=>$('dlg').close());
@@ -512,11 +513,11 @@ async function choosePlay(){
   add('added','Date added',sel([['','Any time'],['n30','Last 30 days'],['n90','Last 3 months'],['o90','Over 3 months ago'],['o180','Over 6 months ago'],['o365','Over a year ago']]));
   add('order','Order',sel([['shuffle','Shuffled'],['smart','Smart shuffle, with new songs'],['list','In list order']]));
   const dA=sugg('artist'),dB=sugg('album');
-  const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true);
+  const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true),see=btn('See list',()=>{LS.set('filter',f);songList()});
   const fill=(d,vals)=>{const n={};for(const v of vals)if(v)n[v]=(n[v]||0)+1;d.replaceChildren(...Object.entries(n).sort((a,b)=>b[1]-a[1]).slice(0,300).map(([v])=>{const o=document.createElement('option');o.value=v;return o}))};
-  function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=!n;
+  function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=see.disabled=!n;
     fill(dA,matches({...f,artist:'',album:''}).flatMap(r=>r[3]));fill(dB,matches({...f,album:''}).map(r=>r[4]))}
-  $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),go);count();
+  $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),see,go);count();
 }
 const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
 /* a random order, then nudged so one artist doesn't come up twice within three songs, when there's a choice */
@@ -524,8 +525,9 @@ function spread(rows){const a=mix(rows),w=r=>r&&(r[3][0]||'').toLowerCase();for(
 /* the list being played is remembered, so a reload doesn't lose it */
 const keepSess=()=>dbSet('sess',sess).catch(()=>{});
 function dropSess(){sess=null;note('');keepSess()}
-function playSongs(rows,f){
+function playSongs(rows,f,first){
   const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?spread(rows):[...rows];
+  if(first){const i=rows.findIndex(r=>r[1]===first[1]);if(i>0)rows=shuffled?[first,...rows.filter((_,j)=>j!==i)]:[...rows.slice(i),...rows.slice(0,i)]}
   const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&'Only '+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
   sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',found:0,since:Date.now(),fixed:0,away:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
 }
@@ -543,6 +545,18 @@ async function nextBatch(now,at){
   await api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:q.map(r=>r[0]),...(now&&at>0?{position_ms:Math.floor(at)}:{})});
   s.batch=q;s.rest=s.rest.slice(take);
   s.since=Date.now();s.fixed=0;keepSess();note(s.name);setTimeout(poll,900);return true;
+}
+/* ---------- song list: scroll everything that matches the filter, tap one to play it ---------- */
+async function songList(){
+  if(!await ready())return;
+  const was=LS.get('filter',{}),f={};for(const k in BLANK)f[k]=was[k]??BLANK[k];f.from3=f.from3.filter(id=>choices().some(c=>c[0]===id));
+  const rows=matches(f);dialog('Song list','');$('dlg').className='tall';
+  const q=document.createElement('input');q.type='search';q.id='sq';q.placeholder='Search this list';q.setAttribute('aria-label','Search this list');$('dL').before(q);
+  const L=$('dL');let show=[],n=0;
+  const more=()=>{for(const r of show.slice(n,n+80)){const b=document.createElement('button');b.className='song'+(cur&&cur.key===r[1]?' on':'');b.textContent=r[2];const m=document.createElement('small');m.textContent=[r[3].join(', '),r[4],cur&&cur.key===r[1]?'playing':sorted.has(r[1])?'sorted':''].filter(Boolean).join(' · ');b.append(m);b.onclick=()=>{$('dlg').close();say(`Starting “${r[2]}”…`);playSongs(rows,f,r)};L.append(b)}n+=80};
+  const fill=()=>{const t=q.value.trim().toLowerCase();show=t?rows.filter(r=>[r[2],r[4],...r[3]].some(x=>x.toLowerCase().includes(t))):rows;n=0;L.replaceChildren();L.scrollTop=0;more();$('dP').textContent=`${show.length} song${show.length===1?'':'s'}${rows.length===new Set(allRows().flatMap(x=>x.map(r=>r[1])).filter(Boolean)).size?'':' matching your filter'}. Tap one to play it, and the rest of the list follows.`};
+  L.onscroll=()=>{if(L.scrollTop+L.clientHeight>L.scrollHeight-500&&n<show.length)more()};q.oninput=fill;fill();
+  $('dB').append(btn('Change filter',choosePlay),closeB());
 }
 const place=s=>sess&&s?sess.batch.findIndex(r=>s.uris.includes(r[0])||r[1]===s.key):-1;
 const atEnd=s=>sess&&sess.batch.length&&place(s)===sess.batch.length-1;
@@ -578,7 +592,7 @@ function showRemoved(){
   $('dB').append(closeB());
 }
 async function doRestore(at,title){try{await restore(at);say(`Put “${title}” back.`)}catch(e){say(`Couldn’t put it back completely: ${e.message}. Try again from Removed.`)}}
-$('bLists').onclick=chooseLists;$('bPlay').onclick=$('bPick').onclick=choosePlay;$('bHist').onclick=showRemoved;
+$('songs').onclick=songList;$('bLists').onclick=chooseLists;$('bPlay').onclick=$('bPick').onclick=choosePlay;$('bHist').onclick=showRemoved;
 
 let undoAt=null,undoFn=null;
 function say(m,at,fn){$('msg').textContent=m;undoAt=at||null;undoFn=fn||null;$('undo').hidden=!at&&!fn}
