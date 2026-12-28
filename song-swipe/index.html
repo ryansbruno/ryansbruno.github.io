@@ -549,21 +549,21 @@ async function chooseLists(){
 }
 /* ---------- filter: choose which songs to go through ---------- */
 let sess=null;
-const BLANK={from3:[],sorted:'',artist:'',album:'',title:'',from:'',to:'',added:'',order:'shuffle'};
-/* the lists offered in Filter: Liked Songs plus the main playlists, or every playlist if those aren't found */
-function choices(){const L=Object.entries(idx.lists).map(([id,l])=>[id,l.name]),main=L.filter(x=>/^pop\b|nger/i.test(x[1]));return[['liked','Liked Songs'],...(main.length?main:L)]}
+const BLANK={from3:[],loose:'',sorted:'',artist:'',album:'',title:'',from:'',to:'',added:'',order:'shuffle'};
+/* the lists offered in Filter: Liked Songs plus every playlist you made */
+function choices(){return[['liked','Liked Songs'],...Object.entries(idx.lists).map(([id,l])=>[id,l.name])]}
 function matches(f){
   const low=x=>x.trim().toLowerCase(),ar=low(f.artist),al=low(f.album),ti=low(f.title),seen=new Set(),out=[];
   const from=+f.from||0,to=+f.to||9999,day=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);
   /* places = every playlist plus Liked Songs; a song is matched by title and artist, so album and single copies count as one song */
   const places={liked:idx.liked.songs};for(const [id,l] of Object.entries(idx.lists))places[id]=l.songs;
   const isIn=new Map();for(const id in places)for(const r of places[id])if(r[0]){let m=isIn.get(r[1]);if(!m)isIn.set(r[1],m=new Set());m.add(id)}
-  /* picked = the chosen lists: a song must be in every one of them and in none of the other choices */
+  /* picked = the chosen lists: a song must be in every one of them and, unless you include those, in none of the others */
   const picked=f.from3.filter(id=>places[id]),others=choices().map(c=>c[0]).filter(id=>!picked.includes(id));
   const src=picked.length?picked.map(id=>places[id]):[...Object.values(idx.lists).map(l=>l.songs),idx.liked.songs];
   for(const songs of src)for(const r of songs){
     if(!r[0].startsWith('spotify:track:')||seen.has(r[1]))continue;
-    if(picked.length){const m=isIn.get(r[1]);if(!picked.every(id=>m.has(id))||others.some(id=>m.has(id)))continue}
+    if(picked.length){const m=isIn.get(r[1]);if(!picked.every(id=>m.has(id))||(!f.loose&&others.some(id=>m.has(id))))continue}
     if(f.sorted&&(f.sorted==='yes')!==sorted.has(r[1]))continue;
     if(ar&&!r[3].some(a=>a.toLowerCase().includes(ar)))continue;
     if(al&&!r[4].toLowerCase().includes(al))continue;
@@ -583,13 +583,14 @@ async function choosePlay(){
   const sel=o=>{const s=document.createElement('select');for(const [v,t] of o){const x=document.createElement('option');x.value=v;x.textContent=t;s.append(x)}return s};
   const inp=(p,type)=>{const i=document.createElement('input');i.placeholder=p;i.autocomplete='off';if(type)i.inputMode=type;return i};
   const sugg=k=>{const d=document.createElement('datalist');d.id='d-'+k;box.append(d);el[k].setAttribute('list',d.id);return d};
-  const wh=document.createElement('div');wh.className='w';const hint=document.createElement('div');hint.className='hint';hint.textContent='Playlists: pick one for songs that are only there. Pick two or three for songs that are in all of the ones you pick.';
+  const wh=document.createElement('div');wh.className='w';const hint=document.createElement('div');hint.className='hint';hint.textContent='Playlists: pick one for songs that are only there. Pick more for songs that are in all of the ones you pick.';
   const chips=document.createElement('div');chips.className='chips';wh.append(hint,chips);box.append(wh);const paint=[];
   for(const [id,name] of choices()){
     const b=btn('',()=>{f.from3=f.from3.includes(id)?f.from3.filter(x=>x!==id):[...f.from3,id];paint.forEach(x=>x());count()});
     paint.push(()=>{const on=f.from3.includes(id);b.className=on?'in':'';b.setAttribute('aria-pressed',on);b.textContent=(on?'✓ ':'')+name});chips.append(b);
   }
   paint.forEach(x=>x());
+  add('loose','Songs that are also in your other playlists',sel([['','Leave them out'],['yes','Include them']]),true);
   add('sorted','Sorted or not',sel([['','Both'],['no','Not sorted yet'],['yes','Already sorted']]),true);
   add('artist','Artist',inp('Any artist'),true);add('album','Album',inp('Any album'),true);add('title','Song title contains',inp('Any title'),true);
   add('from','Released from',inp('Year','numeric'));add('to','Released up to',inp('Year','numeric'));
@@ -611,7 +612,7 @@ function dropSess(){sess=null;note('');keepSess()}
 function playSongs(rows,f,first){
   const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?spread(rows):[...rows];
   if(first){const i=rows.findIndex(r=>r[1]===first[1]);if(i>0)rows=shuffled?[first,...rows.filter((_,j)=>j!==i)]:[...rows.slice(i),...rows.slice(0,i)]}
-  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&'Only '+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
+  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&(f.loose?'In ':'Only ')+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
   sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',found:0,since:Date.now(),fixed:0,away:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
 }
 /* Spotify takes a limited number of songs at once, so send 100 at a time */
