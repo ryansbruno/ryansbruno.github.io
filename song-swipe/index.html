@@ -205,24 +205,44 @@ async function buildIndex(){
     idx2.lists[p.id]=old.lists[p.id]={name:p.name,snap:p.snapshot_id,songs};await dbSet('idx-'+me.id,old);
   }
   if(!idx2.liked||Date.now()-LS.get('likedAt',0)>LS.get('likedEvery',72e5))try{
+  if(Object.keys(libBox()).length)await flushLib();
   const first=await api('GET','/me/tracks?limit=1'),top=first.items[0]?(first.items[0].added_at+(first.items[0].track||first.items[0].item).uri):'';
   if(!idx2.liked||idx2.liked.top!==top||idx2.liked.total!==first.total){
     /* newest songs come first, so read only until it reaches ones it knows; if the count is then off, something else changed and it reads them all */
     const was=new Map((idx2.liked?idx2.liked.songs:[]).map(r=>[r[0],r])),read=async all=>{const part=all?await dbGet('part'):null,ok=part&&part.top===top&&part.total===first.total&&part.user===me.id,songs=ok?part.songs:[];await pages('/me/tracks',50,(x,i)=>{const t=x.track||x.item;if(!t)return;const o=was.get(t.uri);if(!all&&o&&o[6]===String(x.added_at||'').slice(0,10)&&(i+1)%50===0)return songs.push(row(t,x.added_at)),false;songs.push(row(t,x.added_at))},'Reading Liked Songs:',ok?part.off:0,all?off=>off%500?0:dbSet('part',{user:me.id,top,total:first.total,off,songs}):null);if(all)await dbSet('part',null);return songs};
     let songs=was.size?await read(false):[];const got=new Set(songs.map(r=>r[0]));songs.push(...[...was.values()].filter(r=>!got.has(r[0])));
     if(songs.length!==first.total)songs=await read(true);
+    {const b=libBox(),kept=(old.liked?old.liked.songs:[]).filter(r=>b[r[0]]===true&&!songs.some(x=>x[0]===r[0]));songs=songs.filter(r=>b[r[0]]!==false).concat(kept)}
     idx2.liked=old.liked={top,total:first.total,songs};
   }
   LS.set('likedAt',Date.now());
   }catch(e){if(!e.rest||!idx2.liked)throw e;clearTimeout(again);again=setTimeout(startIndex,Math.min(Math.max(e.until-Date.now(),0)+5000,2e9))}
-  idx=Object.assign(idx2,{done:!!live});await saveIdx();note(sess?sess.name:'');
+  idx=Object.assign(idx2,{done:!!live});await saveIdx();note('');
+}
+/* changes to Liked Songs count here at once, and go to Spotify up to 40 in one request. They wait in a saved list until Spotify accepts them */
+const libBox=()=>LS.get('lib',{});let libT=null,libbing=null,libErr=null;
+function library(on,uris){const b=libBox();for(const u of uris)if(u in b&&b[u]!==on)delete b[u];else b[u]=on;LS.set('lib',b);if(idx&&idx.liked)idx.liked.top=null;libSoon(LS.get('lag',20000));status()}
+function libSoon(ms){if(!Object.keys(libBox()).length)return;clearTimeout(libT);libT=setTimeout(()=>{libT=null;flushLib()},Math.min(Math.max(ms,0),2e9))}
+function flushLib(){return libbing=(libbing||Promise.resolve()).then(async()=>{
+  for(let b;Object.keys(b=libBox()).length;){
+    const on=Object.values(b)[0],part=Object.keys(b).filter(u=>b[u]===on).slice(0,40);
+    try{await api(on?'PUT':'DELETE','/me/library?uris='+encodeURIComponent(part.join(',')));libErr=null}
+    catch(e){libErr=e;libSoon(e.rest?e.until-Date.now()+3000:60000);status();return}
+    /* one that was changed back while this was being sent is sent again the other way */
+    const now=libBox();for(const u of part)if(now[u]===on)delete now[u];else now[u]=!on;LS.set('lib',now);status();
+  }}).catch(()=>{})}
+/* songs removed before this list existed, where Spotify had refused the Liked Songs part */
+function finishOld(){
+  if(LS.get('fixed1'))return;LS.set('fixed1',true);const h=LS.get('hist',[]);let n=0;
+  for(const x of h)if(Date.now()-x.at<864e5&&!x.liked.length){const k=songKey(x.title,x.artist),had=idx.liked.songs.filter(r=>r[1]===k);if(!had.length||allRows().slice(1).some(L=>L.some(r=>r[1]===k)))continue;x.liked=had;idx.liked.songs=idx.liked.songs.filter(r=>r[1]!==k);library(false,had.map(r=>r[0]));n++}
+  if(n){LS.set('hist',h);saveIdx()}
 }
 const saveIdx=()=>{pushSoon();return dbSet('idx-'+idx.user,idx)};
 const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries(idx.lists).filter(([id])=>!off.has(id))};
 
 /* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
 let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray(a))sorted=new Set([...a,...sorted])});
-async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon()}
+async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();status()}
 
 /* ---------- two private playlists, Sorted and Unsorted: sorting a song moves it from one to the other, and every device reads them ---------- */
 const BAK='Sorted',UNS='Unsorted',OLD='Song Swipe: sorted songs',bakSeen=new Map(),unSeen=new Map(),uriOf=new Map(),two=()=>LS.get('two',true);
@@ -247,7 +267,7 @@ async function push1(){
   const saveS=()=>dbSet('synced',[...synced]);
   try{await send(id,synced,addS,true,saveS);await send(uid,un.map,addU,true,saveUn);await send(id,synced,delS,false,saveS);await send(uid,un.map,delU,false,saveUn);bakErr=''}
   catch(e){bakErr=e.message;throw e}
-  finally{if(addS.length>300||addU.length>300)note(sess?sess.name:'')}
+  finally{if(addS.length>300||addU.length>300)note('')}
 }
 /* makes the playlists if needed, takes in what other devices or you in Spotify moved, then sends this device's changes */
 async function pull1(){
@@ -267,7 +287,7 @@ async function pull1(){
   if(first)say(`Made two private playlists in your Spotify: ${BAK} (${synced.size}) and ${UNS} (${un.map.size}). Songs move over as you sort them.`);
 }
 /* the page can stay open for days, so look again when you come back to it */
-function late(e){bakErr=e.message;note(e.rest?e.message:'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{note(sess?sess.name:'');pull().catch(late)},Math.min(Math.max(e.until-Date.now(),0)+3000,2e9))}
+function late(e){bakErr=e.message;note(e.rest?e.message:'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{note('');pull().catch(late)},Math.min(Math.max(e.until-Date.now(),0)+3000,2e9))}
 async function freshen(){
   if(!two()||!idx||!idx.done||Date.now()-lastPull<18e5)return;lastPull=Date.now();
   try{const p=await api('GET','/playlists/'+LS.get('un')+'?fields=snapshot_id');const o=unSeen.get(LS.get('un'));const q=await api('GET','/playlists/'+LS.get('bak')+'?fields=snapshot_id'),b=bakSeen.get(LS.get('bak'));if(o&&p)o.snapshot_id=p.snapshot_id;if(b&&q)b.snapshot_id=q.snapshot_id;await pull()}catch(e){bakErr=e.message}
@@ -280,7 +300,7 @@ const allRows=()=>[idx.liked.songs,...Object.values(idx.lists).map(l=>l.songs)];
 const isNew=s=>!!(s&&idx&&idx.done&&s.type==='track'&&s.uri.startsWith('spotify:track:')&&!allRows().some(L=>L.some(r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key))));
 const addTarget=()=>({id:'liked',name:'Liked Songs',store:idx.liked});
 async function putIn(t,s,on){
-  if(t.id==='liked'){await api(on?'PUT':'DELETE','/me/library?uris='+encodeURIComponent(s.uri));t.store.top=null}
+  if(t.id==='liked')library(on,[s.uri]);
   else{const r=await api(on?'POST':'DELETE',`/playlists/${t.id}/items`,on?{uris:[s.uri]}:{items:[{uri:s.uri}]});t.store.snap=r&&r.snapshot_id||null}
   if(on)t.store.songs.push([s.uri,s.key,s.title,s.all,s.album,s.year,new Date().toISOString().slice(0,10)]);else t.store.songs=t.store.songs.filter(r=>r[0]!==s.uri);
   await saveIdx();
@@ -379,13 +399,8 @@ async function removeSong(s){
       rec.lists.push({id,name:l.name,at:found});
     }catch(e){failed.push(l.name)}
   }
-  const liked=[...new Set([...s.uris,...idx.liked.songs.filter(hit).map(r=>r[0])])].filter(u=>u.startsWith('spotify:track:'));
-  const had=idx.liked.songs.filter(r=>liked.includes(r[0]));
-  try{
-    for(let i=0;i<liked.length;i+=40)await api('DELETE','/me/library?uris='+encodeURIComponent(liked.slice(i,i+40).join(',')));
-    idx.liked.songs=idx.liked.songs.filter(r=>!liked.includes(r[0]));rec.liked=had;
-  }catch(e){failed.push('Liked Songs')}
-  if(had.length)idx.liked.top=null;
+  const had=idx.liked.songs.filter(hit);
+  if(had.length){library(false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
   if(sorted.has(s.key)&&!failed.length){rec.key=s.key;sorted.delete(s.key);await dbSet('sorted',[...sorted])}
   await saveIdx();showButtons();
   if(rec.lists.length||rec.liked.length)LS.set('hist',[rec,...LS.get('hist',[])].slice(0,100));
@@ -404,7 +419,7 @@ async function restore(at){
     }
     rec.lists.shift();LS.set('hist',h);
   }
-  if(rec.liked.length){await api('PUT','/me/library?uris='+encodeURIComponent(rec.liked.map(r=>r[0]).join(',')));if(idx){idx.liked.top=null;idx.liked.songs.push(...rec.liked)}}
+  if(rec.liked.length){await indexReady;library(true,rec.liked.map(r=>r[0]));idx.liked.songs.push(...rec.liked)}
   if(rec.key){sorted.add(rec.key);await dbSet('sorted',[...sorted])}
   LS.set('hist',LS.get('hist',[]).filter(x=>x.at!==at));if(idx){await saveIdx();showButtons()}
 }
@@ -458,7 +473,7 @@ function draw(s){
   $('link').hidden=!(s&&s.url);if(s&&s.url)$('link').href=s.url;
 }
 function showNext(){const i=place(cur),r=i>=0?sess.batch[i+1]:null;$('next').textContent=r?`Up next: ${r[2]} · ${r[3][0]||''}`:''}
-function showButtons(){showNext();const f=isNew(cur);$('cut').textContent=f?'← Block':'← Remove';$('skip').textContent=f?'Not now':'Skip';$('keep').textContent=f?'Add →':'Finish →';$('card').classList.toggle('new',f);showWhere();if(!drag&&!busy)look(0)}
+function showButtons(){showNext();status();const f=isNew(cur);$('cut').textContent=f?'← Block':'← Remove';$('skip').textContent=f?'Not now':'Skip';$('keep').textContent=f?'Add →':'Finish →';$('card').classList.toggle('new',f);showWhere();if(!drag&&!busy)look(0)}
 /* says what Remove would do to the song on the card */
 function showWhere(){
   const w=$('where');if(!cur){w.textContent='';return}if(!idx||!idx.done){w.textContent='Checking where this song is saved…';return}
@@ -645,7 +660,7 @@ function dropSess(){sess=null;note('');keepSess()}
 function playSongs(rows,f,first){
   const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?spread(rows):[...rows];
   if(first){const i=rows.findIndex(r=>r[1]===first[1]);if(i>0)rows=shuffled?[first,...rows.filter((_,j)=>j!==i)]:[...rows.slice(i),...rows.slice(0,i)]}
-  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&(f.loose?'In ':'Only ')+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'not sorted yet',yes:'already sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
+  const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&(f.loose?'In ':'Only ')+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'songs you haven’t sorted',yes:'songs you’ve sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
   sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',found:0,since:Date.now(),fixed:0,away:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
 }
 /* Spotify takes a limited number of songs at once, so send 100 at a time */
@@ -689,7 +704,7 @@ async function chooseAdd(){
     const b=btn(has?'Already in':'Add',async()=>{
       b.disabled=true;
       try{
-        if(id==='liked'){await api(added?'DELETE':'PUT','/me/library?uris='+encodeURIComponent(uri));store.top=null}
+        if(id==='liked')library(!added,[uri]);
         else{const r=await api(added?'DELETE':'POST',`/playlists/${id}/items`,added?{items:[{uri}]}:{uris:[uri]});store.snap=r&&r.snapshot_id||null}
         if(added)store.songs=store.songs.filter(r=>r[0]!==uri);
         else{store.songs.push([uri,s.key,s.title,s.all,s.album,s.year,new Date().toISOString().slice(0,10)]);if(sess)sess.gone.delete(s.key)}
@@ -716,7 +731,14 @@ $('songs').onclick=songList;$('bLists').onclick=chooseLists;$('bPlay').onclick=$
 let undoAt=null,undoFn=null;
 function say(m,at,fn){$('msg').textContent=m;undoAt=at||null;undoFn=fn||null;$('undo').hidden=!at&&!fn}
 $('undo').onclick=()=>{if(undoFn){undoFn();return}const r=LS.get('hist',[]).find(x=>x.at===undoAt);if(r){$('undo').hidden=true;doRestore(r.at,r.title)}};
-let noteT=null;function note(m){$('status').textContent=m;clearTimeout(noteT);if(/^Spotify asked for a short/.test(m))noteT=setTimeout(()=>note(sess?sess.name:''),Math.max(rest('all'),0)+1500)}
+let noteT=null,noteM='';function note(m){noteM=m;status();clearTimeout(noteT);if(/^Spotify asked for a short/.test(m))noteT=setTimeout(()=>note(''),Math.max(rest('all'),0)+1500)}
+/* the line at the top: how far along you are, unless there is something more urgent to say */
+function status(){
+  let t=noteM;if(!t&&idx&&idx.done){
+    const left=new Set(allRows().flatMap(L=>L.map(r=>r[1])).filter(k=>k&&!sorted.has(k))).size,num=x=>x.toLocaleString();
+    t=`${num(sorted.size)} sorted, ${num(left)} left. Liked Songs has ${num(new Set(idx.liked.songs.map(r=>r[0])).size)}.`;
+    const w=Object.keys(libBox()).length;if(w&&libErr&&libErr.rest)t+=` ${w} change${w>1?'s':''} to Liked Songs will reach Spotify after ${clockAt(libErr.until+59e3)}.`;
+  }$('status').textContent=t}
 
 /* ---------- start ---------- */
 function showSetup(err){$('app').hidden=true;$('setup').hidden=false;$('redir').textContent=REDIRECT;const known=(location.hash.match(/^#id=([0-9a-f]{32})$/i)||[])[1]||LS.get('cid','');$('cid').value=known;$('how').hidden=!!known;$('serr').textContent=err||''}
@@ -724,12 +746,12 @@ $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[
 let again=null;
 function startIndex(){
   clearTimeout(again);
-  const caughtUp=()=>{showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
+  const caughtUp=()=>{finishOld();libSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
   const saved=(idx&&idx.done?Promise.resolve(true):openSaved()).catch(()=>false),full=saved.then(async was=>{if(was)caughtUp();await buildIndex();idx.done=true;if(!was)caughtUp();pull().catch(late)});
   indexReady=saved.then(was=>was||full);indexReady.catch(()=>{});
   full.catch(e=>{if(!LS.get('tok'))return;note(e.rest?e.message:'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
 }
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(libT&&rest('write /me/library')<=0){clearTimeout(libT);libT=null;flushLib()}if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1500)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
