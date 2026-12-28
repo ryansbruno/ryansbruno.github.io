@@ -194,48 +194,65 @@ async function openSaved(){const id=await whoAmI(false),o=id&&await dbGet('idx-'
 async function buildIndex(){
   const me={id:await whoAmI()},old=idx&&idx.done?{lists:{...idx.lists},liked:idx.liked}:(await dbGet('idx-'+me.id))||{lists:{},liked:null},live=idx&&idx.done;
   const idx2={user:me.id,lists:{},liked:old.liked};if(!live)idx=idx2;
+  if(unsent())await flushBox();
   const pls=[];bakSeen.clear();unSeen.clear();await pages('/me/playlists',50,p=>{if(p&&p.owner&&p.owner.id===me.id)pls.push(p)});
   for(const p of pls){
     const ours=/Song Swipe/.test(p.description||''),k=p.id===LS.get('bak')||p.name===OLD||p.name===BAK?'bak':p.id===LS.get('un')||p.name===UNS?'un':'';
     if(k){(k==='bak'?bakSeen:unSeen).set(p.id,p);if(!LS.get(k))LS.set(k,p.id);if(k==='un'&&ours)LS.set('unOurs',p.id);continue}
     const o=old.lists[p.id];
-    if(o&&o.snap===p.snapshot_id){o.name=p.name;idx2.lists[p.id]=o;continue}
+    /* if the only changes were made here and the count matches, there's no need to read it all again */
+    const cnt=(p.items||p.tracks||{}).total;if(o&&(o.snap===p.snapshot_id||(o.own&&(cnt===o.songs.length||Object.keys(waitingFor(p.id)).length)))){if(!Object.keys(waitingFor(p.id)).length){o.snap=p.snapshot_id;o.own=false}o.name=p.name;idx2.lists[p.id]=o;continue}
     const songs=[];
     await pages(`/playlists/${p.id}/items?fields=${encodeURIComponent('total,items(added_at,item(uri,name,artists(name),album(name,release_date)),track(uri,name,artists(name),album(name,release_date)))')}`,100,(x,i)=>{const t=x&&(x.item||x.track);songs[i]=t&&t.uri?row(t,x.added_at):['','','',[],'',0,'']},'Reading '+p.name+':');
-    idx2.lists[p.id]=old.lists[p.id]={name:p.name,snap:p.snapshot_id,songs};await dbSet('idx-'+me.id,old);
+    idx2.lists[p.id]=old.lists[p.id]={name:p.name,snap:p.snapshot_id,songs:overlay(p.id,songs,o&&o.songs)};await dbSet('idx-'+me.id,old);
   }
   if(!idx2.liked||Date.now()-LS.get('likedAt',0)>LS.get('likedEvery',72e5))try{
-  if(Object.keys(libBox()).length)await flushLib();
   const first=await api('GET','/me/tracks?limit=1'),top=first.items[0]?(first.items[0].added_at+(first.items[0].track||first.items[0].item).uri):'';
   if(!idx2.liked||idx2.liked.top!==top||idx2.liked.total!==first.total){
     /* newest songs come first, so read only until it reaches ones it knows; if the count is then off, something else changed and it reads them all */
     const was=new Map((idx2.liked?idx2.liked.songs:[]).map(r=>[r[0],r])),read=async all=>{const part=all?await dbGet('part'):null,ok=part&&part.top===top&&part.total===first.total&&part.user===me.id,songs=ok?part.songs:[];await pages('/me/tracks',50,(x,i)=>{const t=x.track||x.item;if(!t)return;const o=was.get(t.uri);if(!all&&o&&o[6]===String(x.added_at||'').slice(0,10)&&(i+1)%50===0)return songs.push(row(t,x.added_at)),false;songs.push(row(t,x.added_at))},'Reading Liked Songs:',ok?part.off:0,all?off=>off%500?0:dbSet('part',{user:me.id,top,total:first.total,off,songs}):null);if(all)await dbSet('part',null);return songs};
     let songs=was.size?await read(false):[];const got=new Set(songs.map(r=>r[0]));songs.push(...[...was.values()].filter(r=>!got.has(r[0])));
     if(songs.length!==first.total)songs=await read(true);
-    {const b=libBox(),kept=(old.liked?old.liked.songs:[]).filter(r=>b[r[0]]===true&&!songs.some(x=>x[0]===r[0]));songs=songs.filter(r=>b[r[0]]!==false).concat(kept)}
+    songs=overlay('liked',songs,old.liked&&old.liked.songs);
     idx2.liked=old.liked={top,total:first.total,songs};
   }
   LS.set('likedAt',Date.now());
   }catch(e){if(!e.rest||!idx2.liked)throw e;clearTimeout(again);again=setTimeout(startIndex,Math.min(Math.max(e.until-Date.now(),0)+5000,2e9))}
   idx=Object.assign(idx2,{done:!!live});await saveIdx();note('');
 }
-/* changes to Liked Songs count here at once, and go to Spotify up to 40 in one request. They wait in a saved list until Spotify accepts them */
-const libBox=()=>LS.get('lib',{});let libT=null,libbing=null,libErr=null;
-function library(on,uris){const b=libBox();for(const u of uris)if(u in b&&b[u]!==on)delete b[u];else b[u]=on;LS.set('lib',b);if(idx&&idx.liked)idx.liked.top=null;libSoon(LS.get('lag',20000));status()}
-function libSoon(ms){if(!Object.keys(libBox()).length)return;clearTimeout(libT);libT=setTimeout(()=>{libT=null;flushLib()},Math.min(Math.max(ms,0),2e9))}
-function flushLib(){return libbing=(libbing||Promise.resolve()).then(async()=>{
-  for(let b;Object.keys(b=libBox()).length;){
-    const on=Object.values(b)[0],part=Object.keys(b).filter(u=>b[u]===on).slice(0,40);
-    try{await api(on?'PUT':'DELETE','/me/library?uris='+encodeURIComponent(part.join(',')));libErr=null}
-    catch(e){libErr=e;libSoon(e.rest?e.until-Date.now()+3000:60000);status();return}
+/* every change to Liked Songs or a playlist counts here at once and waits in a saved list, box = {list: {song: true to add, false to take out}}.
+   They are sent together (40 songs a request for Liked Songs, 100 for a playlist) and stay in the list until Spotify accepts them */
+const LAG=()=>LS.get('lag',90000),box=()=>{const b=LS.get('box',{}),old=LS.get('lib');if(old){b.liked={...old,...b.liked};LS.del('lib');LS.set('box',b)}return b};
+const waitingFor=id=>box()[id]||{},unsent=()=>Object.values(box()).reduce((n,x)=>n+Object.keys(x).length,0);
+let held429=null,boxT=null,boxing=null,boxErr=null;
+function change(id,on,uris){
+  const b=box(),x=b[id]=b[id]||{};for(const u of uris)if(u in x&&x[u]!==on)delete x[u];else x[u]=on;if(!Object.keys(x).length)delete b[id];LS.set('box',b);
+  if(idx)if(id==='liked')idx.liked.top=null;else if(idx.lists[id])idx.lists[id].own=true;boxSoon(LAG());status();
+}
+function boxSoon(ms){if(!unsent()||boxT)return;boxT=setTimeout(()=>{boxT=null;flushBox()},Math.min(Math.max(ms,0),2e9))}
+function flushBox(){clearTimeout(boxT);boxT=null;return boxing=(boxing||Promise.resolve()).then(async()=>{
+  let next=0;boxErr=null;
+  for(const id of Object.keys(box()))for(let x;Object.keys(x=waitingFor(id)).length;){
+    const on=Object.values(x)[0],part=Object.keys(x).filter(u=>x[u]===on).slice(0,id==='liked'?40:100);
+    try{
+      if(id==='liked')await api(on?'PUT':'DELETE','/me/library?uris='+encodeURIComponent(part.join(',')));
+      else{const r=await api(on?'POST':'DELETE',`/playlists/${id}/items`,on?{uris:part}:{items:part.map(uri=>({uri}))});if(idx&&idx.lists[id]&&r&&r.snapshot_id)idx.lists[id].snap=r.snapshot_id}
+    }catch(e){
+      /* a playlist that is gone, or a song Spotify no longer has: nothing left to do */
+      if(e.status===404||e.status===400||e.status===403){const b=box();for(const u of part)delete b[id][u];if(!Object.keys(b[id]).length)delete b[id];LS.set('box',b);say(`Spotify refused a change to ${id==='liked'?'Liked Songs':idx&&idx.lists[id]?idx.lists[id].name:'a playlist'}: ${e.message}`);continue}
+      boxErr=e;next=Math.min(next||2e9,e.rest?e.until-Date.now()+3000:60000);break}
     /* one that was changed back while this was being sent is sent again the other way */
-    const now=libBox();for(const u of part)if(now[u]===on)delete now[u];else now[u]=!on;LS.set('lib',now);status();
-  }}).catch(()=>{})}
+    const b=box(),now=b[id]=b[id]||{};for(const u of part)if(now[u]===on)delete now[u];else now[u]=!on;if(!Object.keys(now).length)delete b[id];LS.set('box',b);
+  }
+  if(idx&&idx.done)await dbSet('idx-'+idx.user,idx);if(next)boxSoon(next);status();
+  }).catch(()=>{})}
+/* lays unsent changes over a list that was just read from Spotify */
+function overlay(id,songs,before){const x=waitingFor(id),kept=(before||[]).filter(r=>x[r[0]]===true&&!songs.some(y=>y[0]===r[0]));return songs.filter(r=>x[r[0]]!==false).concat(kept)}
 /* songs removed before this list existed, where Spotify had refused the Liked Songs part */
 function finishOld(){
-  if(LS.get('fixed1'))return;LS.set('fixed1',true);const h=LS.get('hist',[]);let n=0;
-  for(const x of h)if(Date.now()-x.at<864e5&&!x.liked.length){const k=songKey(x.title,x.artist),had=idx.liked.songs.filter(r=>r[1]===k);if(!had.length||allRows().slice(1).some(L=>L.some(r=>r[1]===k)))continue;x.liked=had;idx.liked.songs=idx.liked.songs.filter(r=>r[1]!==k);library(false,had.map(r=>r[0]));n++}
-  if(n){LS.set('hist',h);saveIdx()}
+  const h=LS.get('hist',[]);let n=0,c=0;
+  for(const x of h)if(!x.ok){x.ok=true;c++;if(x.liked.length||Date.now()-x.at>6e8)continue;const k=songKey(x.title,x.artist),had=idx.liked.songs.filter(r=>r[1]===k);if(!had.length)continue;x.liked=had;idx.liked.songs=idx.liked.songs.filter(r=>r[1]!==k);change('liked',false,had.map(r=>r[0]));n++}
+  if(c)LS.set('hist',h);if(n)saveIdx();
 }
 const saveIdx=()=>{pushSoon();return dbSet('idx-'+idx.user,idx)};
 const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries(idx.lists).filter(([id])=>!off.has(id))};
@@ -251,7 +268,7 @@ const ABOUT={bak:'Songs you’ve sorted in Song Swipe. Song Swipe keeps this lis
 let synced=new Map(),un={id:'',snap:'',map:new Map()};
 const syncedReady=Promise.all([dbGet('synced').then(a=>{if(Array.isArray(a))synced=new Map(a)}),dbGet('unsynced').then(u=>{if(u&&u.map instanceof Map)un=u})]);
 let pushT=null,pushing=null,bakErr='',lastPull=0;
-const pushSoon=()=>{if(two()&&LS.get('bak')){if(!pushT)pushT=setTimeout(()=>{pushT=null;push().catch(()=>{})},LS.get('lag',45000))}};
+const pushSoon=()=>{if(two()&&LS.get('bak')){if(!pushT)pushT=setTimeout(()=>{pushT=null;push().catch(()=>{})},LS.get('lag',120000))}};
 const inLine=f=>pushing=(pushing||Promise.resolve()).catch(()=>{}).then(f),push=()=>inLine(push1),pull=()=>inLine(pull1);
 const saveUn=()=>dbSet('unsynced',un);
 async function make(k,name){const p=await api('POST','/me/playlists',{name,public:false,description:ABOUT[k]});LS.set(k,p.id);(k==='bak'?bakSeen:unSeen).set(p.id,{id:p.id,name});if(k==='un'){LS.set('unOurs',p.id);un={id:p.id,snap:p.snapshot_id||'',map:new Map()};await saveUn()}else{synced=new Map();await dbSet('synced',[])}}
@@ -287,7 +304,7 @@ async function pull1(){
   if(first)say(`Made two private playlists in your Spotify: ${BAK} (${synced.size}) and ${UNS} (${un.map.size}). Songs move over as you sort them.`);
 }
 /* the page can stay open for days, so look again when you come back to it */
-function late(e){bakErr=e.message;note(e.rest?e.message:'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{note('');pull().catch(late)},Math.min(Math.max(e.until-Date.now(),0)+3000,2e9))}
+function late(e){bakErr=e.message;held429=e.rest?e:null;note(e.rest?'':'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{held429=null;note('');pull().catch(late)},Math.min(Math.max(e.until-Date.now(),0)+3000,2e9))}
 async function freshen(){
   if(!two()||!idx||!idx.done||Date.now()-lastPull<18e5)return;lastPull=Date.now();
   try{const p=await api('GET','/playlists/'+LS.get('un')+'?fields=snapshot_id');const o=unSeen.get(LS.get('un'));const q=await api('GET','/playlists/'+LS.get('bak')+'?fields=snapshot_id'),b=bakSeen.get(LS.get('bak'));if(o&&p)o.snapshot_id=p.snapshot_id;if(b&&q)b.snapshot_id=q.snapshot_id;await pull()}catch(e){bakErr=e.message}
@@ -300,8 +317,7 @@ const allRows=()=>[idx.liked.songs,...Object.values(idx.lists).map(l=>l.songs)];
 const isNew=s=>!!(s&&idx&&idx.done&&s.type==='track'&&s.uri.startsWith('spotify:track:')&&!allRows().some(L=>L.some(r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key))));
 const addTarget=()=>({id:'liked',name:'Liked Songs',store:idx.liked});
 async function putIn(t,s,on){
-  if(t.id==='liked')library(on,[s.uri]);
-  else{const r=await api(on?'POST':'DELETE',`/playlists/${t.id}/items`,on?{uris:[s.uri]}:{items:[{uri:s.uri}]});t.store.snap=r&&r.snapshot_id||null}
+  change(t.id,on,[s.uri]);
   if(on)t.store.songs.push([s.uri,s.key,s.title,s.all,s.album,s.year,new Date().toISOString().slice(0,10)]);else t.store.songs=t.store.songs.filter(r=>r[0]!==s.uri);
   await saveIdx();
 }
@@ -327,7 +343,9 @@ async function bestList(s){
   const who=(s.all[0]||'').toLowerCase(),by=l=>l.songs.filter(r=>(r[3][0]||'').toLowerCase()===who).length,L=cleaned().map(([id,l])=>({id,name:l.name,store:l,fam:families(l.name),by:who?by(l):0}));
   const g=who&&L.some(l=>l.fam.length)?await genres(s.all[0]):{};if(g===null&&!L.some(l=>l.by>2))return null;
   if(g){const w={...g};if(w.kpop&&!L.some(l=>l.fam.includes('kpop')))w.pop=(w.pop||0)+w.kpop;
-    for(const l of L){const m=l.fam.reduce((n,f)=>n+(w[f]||0),0);l.fit=m>=.25?m/Math.sqrt(l.fam.length):0}
+    /* the playlist has to cover the artist's main genre, not just a side one */
+    const best=Object.keys(w).filter(k=>k!=='kpop'||L.some(l=>l.fam.includes('kpop'))).sort((a,b)=>w[b]-w[a])[0];
+    for(const l of L){const m=l.fam.reduce((n,f)=>n+(w[f]||0),0);l.fit=m>=.25&&l.fam.includes(best)?m/Math.sqrt(l.fam.length):0}
     const top=L.filter(l=>l.fit).sort((a,b)=>b.fit-a.fit||b.by-a.by)[0];if(top)return top}
   return L.filter(l=>l.by>2).sort((a,b)=>b.by-a.by)[0]||null;
 }
@@ -388,19 +406,15 @@ async function suggest(rows,want){
 /* ---------- remove and restore ---------- */
 async function removeSong(s){
   await indexReady;
-  const hit=r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key), rec={id:s.id,title:s.title,artist:s.artist,at:Date.now(),lists:[],liked:[]};
+  const hit=r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key), rec={id:s.id,title:s.title,artist:s.artist,at:Date.now(),ok:true,lists:[],liked:[]};
   const failed=[];
   for(const [id,l] of cleaned()){
     const found=l.songs.map((r,i)=>[r[0],i,r]).filter(x=>hit(x[2]));if(!found.length)continue;
     const uris=[...new Set(found.map(x=>x[0]))];
-    try{
-      for(let i=0;i<uris.length;i+=100){const r=await api('DELETE',`/playlists/${id}/items`,{items:uris.slice(i,i+100).map(uri=>({uri}))});if(r&&r.snapshot_id)l.snap=r.snapshot_id}
-      l.songs=l.songs.filter(r=>!uris.includes(r[0]));
-      rec.lists.push({id,name:l.name,at:found});
-    }catch(e){failed.push(l.name)}
+    change(id,false,uris.filter(Boolean));l.songs=l.songs.filter(r=>!uris.includes(r[0]));rec.lists.push({id,name:l.name,at:found});
   }
   const had=idx.liked.songs.filter(hit);
-  if(had.length){library(false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
+  if(had.length){change('liked',false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
   if(sorted.has(s.key)&&!failed.length){rec.key=s.key;sorted.delete(s.key);await dbSet('sorted',[...sorted])}
   await saveIdx();showButtons();
   if(rec.lists.length||rec.liked.length)LS.set('hist',[rec,...LS.get('hist',[])].slice(0,100));
@@ -412,14 +426,14 @@ async function restore(at){
     const l=rec.lists[0],own=idx&&idx.lists[l.id];
     while(l.at.length){
       const [uri,pos,old]=l.at[0];
-      try{await api('POST',`/playlists/${l.id}/items`,{uris:[uri],position:pos})}
+      if(waitingFor(l.id)[uri]===false)change(l.id,true,[uri]);else try{await api('POST',`/playlists/${l.id}/items`,{uris:[uri],position:pos})}
       catch(e){if(e.status!==400)throw e;await api('POST',`/playlists/${l.id}/items`,{uris:[uri]})}
-      if(own){own.snap=null;own.songs.splice(pos,0,old)}
+      if(own){own.own=true;own.songs.splice(pos,0,old)}
       l.at.shift();LS.set('hist',h);
     }
     rec.lists.shift();LS.set('hist',h);
   }
-  if(rec.liked.length){await indexReady;library(true,rec.liked.map(r=>r[0]));idx.liked.songs.push(...rec.liked)}
+  if(rec.liked.length){await indexReady;change('liked',true,rec.liked.map(r=>r[0]));idx.liked.songs.push(...rec.liked)}
   if(rec.key){sorted.add(rec.key);await dbSet('sorted',[...sorted])}
   LS.set('hist',LS.get('hist',[]).filter(x=>x.at!==at));if(idx){await saveIdx();showButtons()}
 }
@@ -529,7 +543,7 @@ async function act(kind){
   }
   busy=true;for(const b of ['cut','skip','keep'])$(b).disabled=true;$('verdict').textContent='Skipping…';
   if(kind==='cut'&&!fresh)drain();
-  try{await advance(s);if(fresh)say(kind==='cut'?`Blocked “${s.title}”. Song Swipe won’t play it as a new song again.`:`Skipped “${s.title}” for now. It may come back another time.`,null,kind==='cut'?()=>{blocked.delete(s.key);saveBlocked();say(`Unblocked “${s.title}”.`)}:null);else if(kind==='skip')keepIt(s,'Skipped')}catch(e){say(explain(e))}
+  try{await advance(s);if(fresh)say(kind==='cut'?`Blocked “${s.title}”. Song Swipe won’t play it as a new song again.`:`Skipped “${s.title}” for now. It may come back another time.`,null,kind==='cut'?()=>{blocked.delete(s.key);saveBlocked();say(`Unblocked “${s.title}”.`)}:null);else if(kind==='skip')keepIt(s,'Skipped')}catch(e){if(e.rest&&!fresh){if(kind==='skip')mark(s.key,true);say(`${kind==='skip'?`“${s.title}” is marked as sorted`:`“${s.title}” is being removed`}, but Spotify won’t let this app change songs until about ${clockAt(e.until+59e3)}. Press next in Spotify itself to go on.`)}else say(explain(e))}
   busy=false;look(0);poll();
 }
 function explain(e){return e.reason==='NO_ACTIVE_DEVICE'||e.status===404?'Spotify isn’t active. Open Spotify, press play, then come back.':e.reason==='PREMIUM_REQUIRED'?'Spotify only allows this with Premium.':e.message}
@@ -704,8 +718,8 @@ async function chooseAdd(){
     const b=btn(has?'Already in':'Add',async()=>{
       b.disabled=true;
       try{
-        if(id==='liked')library(!added,[uri]);
-        else{const r=await api(added?'DELETE':'POST',`/playlists/${id}/items`,added?{items:[{uri}]}:{uris:[uri]});store.snap=r&&r.snapshot_id||null}
+        if(id==='liked')change('liked',!added,[uri]);
+        else change(id,!added,[uri]);
         if(added)store.songs=store.songs.filter(r=>r[0]!==uri);
         else{store.songs.push([uri,s.key,s.title,s.all,s.album,s.year,new Date().toISOString().slice(0,10)]);if(sess)sess.gone.delete(s.key)}
         added=!added;await saveIdx();showButtons();if(added){wasSorted=sorted.has(s.key);mark(s.key,true)}else if(!wasSorted&&!--marks)mark(s.key,false);if(added&&!wasSorted)marks++;b.textContent=added?'Added. Undo':'Add';say(added?`Added “${s.title}” to ${name}.`:`Took “${s.title}” back out of ${name}.`);
@@ -737,7 +751,7 @@ function status(){
   let t=noteM;if(!t&&idx&&idx.done){
     const left=new Set(allRows().flatMap(L=>L.map(r=>r[1])).filter(k=>k&&!sorted.has(k))).size,num=x=>x.toLocaleString();
     t=`${num(sorted.size)} sorted, ${num(left)} left. Liked Songs has ${num(new Set(idx.liked.songs.map(r=>r[0])).size)}.`;
-    const w=Object.keys(libBox()).length;if(w&&libErr&&libErr.rest)t+=` ${w} change${w>1?'s':''} to Liked Songs will reach Spotify after ${clockAt(libErr.until+59e3)}.`;
+    const w=unsent(),lim=boxErr&&boxErr.rest&&w?boxErr:held429;if(lim&&lim.until>Date.now())t+=` Spotify is limiting this app until about ${clockAt(lim.until+59e3)}. Keep going: ${w?`${w} change${w>1?'s are':' is'} saved here and will be sent then.`:'your changes are saved here and sent later.'}`;
   }$('status').textContent=t}
 
 /* ---------- start ---------- */
@@ -746,19 +760,19 @@ $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[
 let again=null;
 function startIndex(){
   clearTimeout(again);
-  const caughtUp=()=>{finishOld();libSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
-  const saved=(idx&&idx.done?Promise.resolve(true):openSaved()).catch(()=>false),full=saved.then(async was=>{if(was)caughtUp();await buildIndex();idx.done=true;if(!was)caughtUp();pull().catch(late)});
+  const caughtUp=()=>{finishOld();boxSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
+  const saved=(idx&&idx.done?Promise.resolve(true):openSaved()).catch(()=>false),full=saved.then(async was=>{if(was)caughtUp();if(was&&LS.get('un')&&Date.now()-LS.get('checked',0)<LS.get('checkEvery',9e5)){pushSoon();return}await buildIndex();idx.done=true;if(!was)caughtUp();await pull().then(()=>LS.set('checked',Date.now()),late)});
   indexReady=saved.then(was=>was||full);indexReady.catch(()=>{});
-  full.catch(e=>{if(!LS.get('tok'))return;note(e.rest?e.message:'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
+  full.catch(e=>{if(!LS.get('tok'))return;held429=e.rest?e:null;note(e.rest?(idx&&idx.done?'':e.message):'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
 }
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(libT&&rest('write /me/library')<=0){clearTimeout(libT);libT=null;flushLib()}if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(boxT)flushBox();if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1500)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
   if(q.has('code')||q.has('error')){
     const p=LS.get('pkce');history_clean();LS.del('pkce');
     if(q.has('error')||!p||p.state!==q.get('state'))return showSetup('Spotify wasn’t connected. Please try again.');
-    try{await tokenCall({grant_type:'authorization_code',code:q.get('code'),redirect_uri:REDIRECT,client_id:LS.get('cid'),code_verifier:p.v});LS.del('me')}catch(e){return showSetup(e.message)}
+    try{await tokenCall({grant_type:'authorization_code',code:q.get('code'),redirect_uri:REDIRECT,client_id:LS.get('cid'),code_verifier:p.v});LS.del('me');LS.del('checked')}catch(e){return showSetup(e.message)}
   }
   LS.get('tok')?startApp():showSetup();
 })();
