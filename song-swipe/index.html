@@ -24,10 +24,10 @@ button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-w
 a{color:var(--ink)}
 .app{height:100dvh;max-width:520px;margin:auto;padding:calc(10px + env(safe-area-inset-top)) 18px calc(12px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
 .top{display:flex;gap:8px;align-items:center}
-.top span{flex:1;color:var(--dim);font-size:13px;min-width:0}
-.top button{padding:6px 12px;font-size:14px}
+#status{color:var(--dim);font-size:13px;line-height:1.35;text-align:center;overflow-wrap:anywhere}#status:empty{display:none}
+.top button{padding:6px 12px;font-size:14px;flex:1}
 .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
-.card{width:100%;max-width:min(100%,calc(100dvh - 485px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.card{width:100%;max-width:min(100%,calc(100dvh - 513px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .card.new{border-color:var(--skip)}.card.keep{border-color:var(--keep)}.card.cut{border-color:var(--cut)}
 .card.back{transition:transform .2s}
 .verdict{height:24px;font-weight:600;text-align:center;font-size:15px;margin-bottom:8px;color:var(--dim)}
@@ -64,6 +64,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
 .item span{flex:1;min-width:0;overflow-wrap:anywhere}.item small{display:block;color:var(--dim)}
 .item input{width:22px;height:22px;accent-color:var(--keep)}.item button{padding:6px 12px}
 .tall[open]{height:88dvh;max-height:88dvh;display:flex;flex-direction:column}.tall .list{flex:1;max-height:none;overscroll-behavior:contain}.tall input{width:100%;min-height:44px;margin-bottom:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px;font-size:16px;color:var(--ink)}.song{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px;overflow-wrap:anywhere}.song small{display:block;color:var(--dim);font-size:13px}.song.on{color:var(--keep)}
+@media(max-height:720px){#link{display:none}.card{min-width:150px;max-width:min(100%,calc(100dvh - 475px))}}
 @media(prefers-reduced-motion:reduce){.card.back{transition:none}}
 </style>
 </head>
@@ -86,7 +87,8 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
 </main>
 
 <main id="app" class="app" hidden>
-  <div class="top"><span id="status" role="status"></span><button id="songs">Songs</button><button id="bPlay">Filter</button><button id="bLists">Playlists</button><button id="bHist">History</button></div>
+  <div class="top"><button id="songs">Songs</button><button id="bPlay">Filter</button><button id="bLists">Playlists</button><button id="bHist">History</button></div>
+  <div id="status" role="status"></div>
   <div class="stage">
     <div id="empty" class="empty"><h2>Nothing is playing</h2><p>Open Spotify and start a song, or pick what to go through here.</p>
       <div class="row"><button id="bOpen">Open Spotify</button><button id="bPick" class="main">Choose songs</button></div></div>
@@ -144,21 +146,26 @@ async function token(force){
 function signOut(m){LS.del('tok');showSetup(m);return Error(m)}
 
 /* ---------- Spotify requests: waits when Spotify says to slow down ---------- */
+/* when Spotify says to slow down, every request stops until the time it gave; the time is remembered, so reopening the page doesn't make it worse */
+const rest=()=>LS.get('rest',0)-Date.now(),clockAt=t=>{const d=new Date(t);return(t-Date.now()>72e6?d.toLocaleDateString([],{weekday:'long'})+' at ':'')+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})};
+const slow=()=>Object.assign(Error(`Spotify asked Song Swipe to take a break until ${clockAt(LS.get('rest',0)+59e3)}. Nothing is lost, and it will carry on by itself then if you leave it open.`),{status:429,rest:true});
 async function api(method,path,body,tries=0){
+  for(let w;(w=rest())>0;){if(w>45e3)throw slow();if(w>3e3)note(`Spotify asked for a short break. Carrying on in ${Math.ceil(w/1e3)} seconds.`);await sleep(w+Math.random()*400)}
   const t=await token();
   const r=await fetch(path.startsWith('http')?path:API+path,{method,headers:{Authorization:'Bearer '+t,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
   if(r.status===401&&tries<1){await token(true);return api(method,path,body,tries+1)}
-  if(r.status===429&&tries<5){const s=+(r.headers.get('Retry-After')||3);if(s<=60){await sleep(s*1000+200);return api(method,path,body,tries+1)}}
+  if(r.status===429){const told=+r.headers.get('Retry-After'),s=told||(tries<4?5*2**tries:900);LS.set('rest',Math.max(LS.get('rest',0),Date.now()+s*1000+500));if(tries<6)return api(method,path,body,tries+1);LS.set('rest',Date.now()+9e5);throw slow()}
   if(r.status>=500&&tries<2&&method!=='POST'){await sleep(800);return api(method,path,body,tries+1)}
   const txt=await r.text();let j=null;try{j=txt?JSON.parse(txt):null}catch{}
   if(!r.ok){const e=Error((j&&j.error&&(j.error.message||j.error))||'Spotify error '+r.status);e.status=r.status;e.reason=j&&j.error&&j.error.reason;throw e}
   return j;
 }
+const GAP=LS.get('gap',250);
 async function pages(path,size,onRow,label){
   const sep=path.includes('?')?'&':'?';let off=0,total=1;
   while(off<total){
     const p=await api('GET',`${path}${sep}limit=${size}&offset=${off}`);
-    total=p.total;p.items.forEach((x,i)=>onRow(x,off+i));off+=size;
+    total=p.total;let stop=false;p.items.forEach((x,i)=>{if(onRow(x,off+i,total)===false)stop=true});off+=size;if(stop)return;if(off<total)await sleep(GAP);
     if(label&&total>size)note(`${label} ${Math.min(off,total)} of ${total}`);
   }
 }
@@ -179,12 +186,15 @@ async function buildIndex(){
     if(o&&o.snap===p.snapshot_id){idx.lists[p.id]={...o,name:p.name};continue}
     const songs=[];
     await pages(`/playlists/${p.id}/items?fields=${encodeURIComponent('total,items(added_at,item(uri,name,artists(name),album(name,release_date)),track(uri,name,artists(name),album(name,release_date)))')}`,100,(x,i)=>{const t=x&&(x.item||x.track);songs[i]=t&&t.uri?row(t,x.added_at):['','','',[],'',0,'']},'Reading '+p.name+':');
-    idx.lists[p.id]={name:p.name,snap:p.snapshot_id,songs};
+    idx.lists[p.id]=old.lists[p.id]={name:p.name,snap:p.snapshot_id,songs};await dbSet('idx-'+me.id,old);
   }
   const first=await api('GET','/me/tracks?limit=1'),top=first.items[0]?(first.items[0].added_at+(first.items[0].track||first.items[0].item).uri):'';
   if(!idx.liked||idx.liked.top!==top||idx.liked.total!==first.total){
-    const songs=[];await pages('/me/tracks',50,x=>{const t=x.track||x.item;if(t)songs.push(row(t,x.added_at))},'Reading Liked Songs:');
-    idx.liked={top,total:first.total,songs};
+    /* newest songs come first, so read only until it reaches ones it knows; if the count is then off, something else changed and it reads them all */
+    const was=new Map((idx.liked?idx.liked.songs:[]).map(r=>[r[0],r])),read=async all=>{const songs=[];await pages('/me/tracks',50,(x,i)=>{const t=x.track||x.item;if(!t)return;const o=was.get(t.uri);if(!all&&o&&o[6]===String(x.added_at||'').slice(0,10)&&(i+1)%50===0)return songs.push(row(t,x.added_at)),false;songs.push(row(t,x.added_at))},'Reading Liked Songs:');return songs};
+    let songs=was.size?await read(false):[];const got=new Set(songs.map(r=>r[0]));songs.push(...[...was.values()].filter(r=>!got.has(r[0])));
+    if(songs.length!==first.total)songs=await read(true);
+    idx.liked=old.liked={top,total:first.total,songs};
   }
   await saveIdx();note('');
 }
@@ -213,7 +223,7 @@ async function push1(){
   const addS=[...sorted].filter(k=>!synced.has(k)&&find(k).startsWith('spotify:track:')),delS=[...synced.keys()].filter(k=>!sorted.has(k));
   const addU=[...mine.keys()].filter(k=>!sorted.has(k)&&!un.map.has(k)),delU=[...un.map.keys()].filter(k=>sorted.has(k)||gone.has(k)||(LS.get('unOurs')===uid&&!mine.has(k)));
   /* adds first, so a song is never in neither list if something stops halfway */
-  const send=async(p,map,keys,on,save)=>{for(let i=0;i<keys.length;i+=100){const part=keys.slice(i,i+100);if(keys.length>300)note(`Filling ${p===uid?UNS:BAK}: ${i+part.length} of ${keys.length}`);
+  const send=async(p,map,keys,on,save)=>{for(let i=0;i<keys.length;i+=100){const part=keys.slice(i,i+100);if(i)await sleep(GAP*2);if(keys.length>300)note(`Filling ${p===uid?UNS:BAK}: ${i+part.length} of ${keys.length}`);
     const j=await api(on?'POST':'DELETE',`/playlists/${p}/items`,on?{uris:part.map(find)}:{items:part.map(k=>({uri:map.get(k)}))});if(p===uid)un.snap=j&&j.snapshot_id||'';for(const k of part)on?map.set(k,find(k)):map.delete(k);await save()}};
   const saveS=()=>dbSet('synced',[...synced]);
   try{await send(id,synced,addS,true,saveS);await send(uid,un.map,addU,true,saveUn);await send(id,synced,delS,false,saveS);await send(uid,un.map,delU,false,saveUn);bakErr=''}
@@ -238,6 +248,7 @@ async function pull1(){
   if(first)say(`Made two private playlists in your Spotify: ${BAK} (${synced.size}) and ${UNS} (${un.map.size}). Songs move over as you sort them.`);
 }
 /* the page can stay open for days, so look again when you come back to it */
+function late(e){bakErr=e.message;note(e.rest?e.message:'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{note(sess?sess.name:'');pull().catch(late)},Math.min(Math.max(rest(),0)+3000,2e9))}
 async function freshen(){
   if(!two()||!idx||!idx.done||Date.now()-lastPull<3e5)return;lastPull=Date.now();
   try{const p=await api('GET','/playlists/'+LS.get('un')+'?fields=snapshot_id');const o=unSeen.get(LS.get('un'));if(o&&p)o.snapshot_id=p.snapshot_id;await pull()}catch(e){bakErr=e.message}
@@ -398,8 +409,11 @@ async function drain(){
 let skippedFor=null,cur=null,play=null,stamp=0,drag=null,busy=false,kept=null;
 function toSong(t){const a=t.artists||[];return{id:t.id,uri:t.uri,uris:[...new Set([t.uri,t.linked_from&&t.linked_from.uri].filter(Boolean))],title:t.name,artist:a[0]?a[0].name:'',artists:a.map(x=>x.name).join(', '),key:songKey(t.name,a[0]?a[0].name:''),album:t.album&&t.album.name||'',year:+String(t.album&&t.album.release_date||'').slice(0,4)||0,all:a.map(x=>x.name),img:t.album&&t.album.images&&t.album.images[0]?t.album.images[0].url:'',ms:t.duration_ms,url:t.external_urls&&t.external_urls.spotify,type:t.type}}
 async function getState(){const p=await api('GET','/me/player');return p&&p.item?p:null}
+let lastPoll=0;const PACE=LS.get('pace',5000);
+/* checks every 5 seconds while a song plays, and about every 15 when paused or in the background */
+const tick=()=>{if((document.hidden||!play||!play.is_playing)&&Date.now()-lastPoll<PACE*2.8)return;poll()};
 async function poll(){
-  if((document.hidden&&!sess)||!LS.get('tok'))return;
+  if(!LS.get('tok')||rest()>0)return;lastPoll=Date.now();
   try{const p=await getState();if(drag||busy)return;const n=p?toSong(p.item):null;
     /* Spotify forgets what it was playing after a long pause: keep the card, it still needs an answer */
     if(!p&&cur&&ended===cur.uri)return;
@@ -458,7 +472,7 @@ async function advance(s){
   else if(!p)throw Object.assign(Error(),{status:404});
   if(p&&p.repeat_state==='track'&&LS.get('held'))await repeat(false).catch(()=>{});
   if(p&&p.item&&p.item.uri===s.uri){if(atEnd(s)){if(!await nextBatch())await api('PUT','/me/player/pause')}else await api('POST','/me/player/next')}
-  for(let i=0;i<8;i++){await sleep(350);const n=await getState();if(!n||n.item.uri!==s.uri){if(n&&!n.is_playing&&(ended===s.uri||p&&p.is_playing)&&i<7){await api('PUT','/me/player/play').catch(()=>{});n.is_playing=true}play=n;stamp=Date.now();draw(n?toSong(n.item):null);return}}
+  for(let i=0;i<6;i++){await sleep(500);const n=await getState();if(!n||n.item.uri!==s.uri){if(n&&!n.is_playing&&(ended===s.uri||p&&p.is_playing)&&i<5){await api('PUT','/me/player/play').catch(()=>{});n.is_playing=true}play=n;stamp=Date.now();draw(n?toSong(n.item):null);return}}
 }
 async function act(kind){
   if(!cur||busy)return;const s=cur,fresh=isNew(s);
@@ -536,7 +550,7 @@ function dialog(t,p){$('dT').textContent=t;$('dP').textContent=p;$('dL').replace
 function btn(txt,fn,main){const b=document.createElement('button');b.textContent=txt;if(main)b.className='main';b.onclick=fn;return b}
 function line(text,small,ctrl,label){const d=document.createElement(label?'label':'div');d.className='item';const s=document.createElement('span');s.textContent=text;if(small){const m=document.createElement('small');m.textContent=small;s.append(m)}d.append(s,ctrl);$('dL').append(d)}
 const closeB=()=>btn('Close',()=>$('dlg').close());
-async function ready(){await sortedReady;if(idx&&idx.done)return true;dialog('One moment','Reading your playlists. The first time can take a minute or two.');try{await indexReady;return true}catch(e){$('dP').textContent='Couldn’t read your playlists: '+e.message;$('dB').append(btn('Try again',()=>{$('dlg').close();startIndex()},true),closeB());return false}}
+async function ready(){await sortedReady;if(idx&&idx.done)return true;dialog('One moment','Reading your playlists. The first time can take a minute or two.');try{await indexReady;return true}catch(e){$('dP').textContent=e.rest?e.message:'Couldn’t read your playlists: '+e.message;$('dB').append(btn('Try again',()=>{$('dlg').close();startIndex()},true),closeB());return false}}
 async function chooseLists(){
   if(!await ready())return;
   dialog('Your playlists','Swiping left removes a song from Liked Songs and every ticked playlist, and songs you keep can be added to them. Untick any you want left alone.');
@@ -683,13 +697,14 @@ $('songs').onclick=songList;$('bLists').onclick=chooseLists;$('bPlay').onclick=$
 let undoAt=null,undoFn=null;
 function say(m,at,fn){$('msg').textContent=m;undoAt=at||null;undoFn=fn||null;$('undo').hidden=!at&&!fn}
 $('undo').onclick=()=>{if(undoFn){undoFn();return}const r=LS.get('hist',[]).find(x=>x.at===undoAt);if(r){$('undo').hidden=true;doRestore(r.at,r.title)}};
-function note(m){$('status').textContent=m}
+let noteT=null;function note(m){$('status').textContent=m;clearTimeout(noteT);if(/^Spotify asked for a short/.test(m))noteT=setTimeout(()=>note(sess?sess.name:''),Math.max(rest(),0)+1500)}
 
 /* ---------- start ---------- */
 function showSetup(err){$('app').hidden=true;$('setup').hidden=false;$('redir').textContent=REDIRECT;const known=(location.hash.match(/^#id=([0-9a-f]{32})$/i)||[])[1]||LS.get('cid','');$('cid').value=known;$('how').hidden=!!known;$('serr').textContent=err||''}
 $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(c)){$('how').hidden=false;$('serr').textContent='A Client ID is 32 letters and numbers. Check that you copied all of it.';return}login(c)};
-function startIndex(){indexReady=buildIndex().then(async()=>{idx.done=true;showButtons();pull().catch(e=>{bakErr=e.message;note('Couldn’t update Sorted and Unsorted: '+e.message)})});indexReady.then(()=>{if(!LS.get('ready'))chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()}).catch(e=>{if(LS.get('tok'))note('Couldn’t read your playlists: '+e.message)})}
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(poll,3000)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
+let again=null;
+function startIndex(){clearTimeout(again);indexReady=buildIndex().then(async()=>{idx.done=true;showButtons();pull().catch(late)});indexReady.then(()=>{if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()}).catch(e=>{if(!LS.get('tok'))return;note(e.rest?e.message:'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(rest(),0)+2000,2e9):60000)})}
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note(sess.name)}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1500)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
