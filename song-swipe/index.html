@@ -24,6 +24,7 @@ button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-w
 a{color:var(--ink)}
 .app{height:100dvh;max-width:520px;margin:auto;padding:calc(10px + env(safe-area-inset-top)) 18px calc(12px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
 .top{display:flex;gap:8px;align-items:center}
+.why{display:grid;gap:8px;padding:12px;border-radius:12px;background:var(--line);font-size:14px;line-height:1.4}.why[hidden]{display:none}
 #status{color:var(--dim);font-size:13px;line-height:1.35;text-align:center;overflow-wrap:anywhere}#status:empty{display:none}
 .top button{padding:6px 12px;font-size:14px;flex:1}
 .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
@@ -195,7 +196,7 @@ async function buildIndex(){
   const me={id:await whoAmI()},old=idx&&idx.done?{lists:{...idx.lists},liked:idx.liked}:(await dbGet('idx-'+me.id))||{lists:{},liked:null},live=idx&&idx.done;
   const idx2={user:me.id,lists:{},liked:old.liked};if(!live)idx=idx2;
   if(unsent())await flushBox();
-  const pls=[];bakSeen.clear();unSeen.clear();await pages('/me/playlists',50,p=>{if(p&&p.owner&&p.owner.id===me.id)pls.push(p)});
+  const pls=[];bakSeen.clear();unSeen.clear();await pages('/me/playlists',50,p=>{if(p&&p.owner&&p.owner.id===me.id)pls.push(p)});listed=true;
   for(const p of pls){
     const ours=/Song Swipe/.test(p.description||''),k=p.id===LS.get('bak')||p.name===OLD||p.name===BAK?'bak':p.id===LS.get('un')||p.name===UNS?'un':'';
     if(k){(k==='bak'?bakSeen:unSeen).set(p.id,p);if(!LS.get(k))LS.set(k,p.id);if(k==='un'&&ours)LS.set('unOurs',p.id);continue}
@@ -295,7 +296,7 @@ let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray
 async function mark(key,on){await sortedReady;if(sorted.has(key)!==!!on)record(on?'Sorted':'Unsorted',on?'Sorted':'Unsorted',named(r=>r[1]===key)||[...key.split('|').slice(0,2),'']);if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();status()}
 
 /* ---------- two private playlists, Sorted and Unsorted: sorting a song moves it from one to the other, and every device reads them ---------- */
-const BAK='Sorted',UNS='Unsorted',OLD='Song Swipe: sorted songs',bakSeen=new Map(),unSeen=new Map(),uriOf=new Map(),two=()=>LS.get('two',true);
+let listed=false;const BAK='Sorted',UNS='Unsorted',OLD='Song Swipe: sorted songs',bakSeen=new Map(),unSeen=new Map(),uriOf=new Map(),two=()=>LS.get('two',true);
 const ABOUT={bak:'Songs you’ve sorted in Song Swipe. Song Swipe keeps this list up to date.',un:'Songs you haven’t sorted yet in Song Swipe. Song Swipe keeps this list up to date.'};
 /* synced and unsynced: what each playlist held the last time this device looked, as [key, uri] */
 let synced=new Map(),un={id:'',snap:'',map:new Map()};
@@ -321,7 +322,9 @@ async function push1(){
 }
 /* makes the playlists if needed, takes in what other devices or you in Spotify moved, then sends this device's changes */
 async function pull1(){
-  await sortedReady;await syncedReady;if(!two())return;lastPull=Date.now();let first=false;
+  await sortedReady;await syncedReady;
+  /* never make a playlist just because Spotify wouldn't list the ones you have: that once made a second pair */
+  if(!two()||!listed)return;lastPull=Date.now();let first=false;
   for(const [k,seen] of [['bak',bakSeen],['un',unSeen]])if(!seen.has(LS.get(k))){const other=[...seen.keys()][0];if(other){LS.set(k,other);if(k==='bak'){synced=new Map();await dbSet('synced',[])}}else{first=true;await make(k,k==='bak'?BAK:UNS)}}
   const id=LS.get('bak'),uid=LS.get('un'),old=bakSeen.get(id);
   if(old&&old.name===OLD){await api('PUT','/playlists/'+id,{name:BAK,description:ABOUT.bak}).catch(()=>{});old.name=BAK}
@@ -340,6 +343,7 @@ async function pull1(){
 function late(e){bakErr=e.message;held429=e.rest?e:null;note(e.rest?'':'Couldn’t update Sorted and Unsorted: '+e.message);if(e.rest)setTimeout(()=>{held429=null;note('');pull().catch(late)},Math.min(Math.max(e.until-Date.now(),0)+3000,2e9))}
 async function freshen(){
   if(!two()||!idx||!idx.done||Date.now()-lastPull<18e5)return;lastPull=Date.now();
+  if(!listed)return;
   try{const p=await api('GET','/playlists/'+LS.get('un')+'?fields=snapshot_id');const o=unSeen.get(LS.get('un'));const q=await api('GET','/playlists/'+LS.get('bak')+'?fields=snapshot_id'),b=bakSeen.get(LS.get('bak'));if(o&&p)o.snapshot_id=p.snapshot_id;if(b&&q)b.snapshot_id=q.snapshot_id;await pull()}catch(e){bakErr=e.message}
 }
 
@@ -692,9 +696,23 @@ async function choosePlay(){
   add('added','Date added',sel([['','Any time'],['n30','Last 30 days'],['n90','Last 3 months'],['o90','Over 3 months ago'],['o180','Over 6 months ago'],['o365','Over a year ago']]));
   add('order','Order',sel([['shuffle','Shuffled'],['smart','Smart shuffle, with new songs'],['list','In list order']]));
   const dA=sugg('artist'),dB=sugg('album');
+  const why=document.createElement('div');why.className='w why';why.hidden=true;box.prepend(why);
+  const setTo=(k,v)=>{f[k]=v;if(el[k])el[k].value=v;paint.forEach(x=>x());count();$('dL').scrollTop=0};
+  /* nothing matches: name the box that is in the way and offer to clear it */
+  const explainNone=()=>{
+    const T={artist:'Artist',album:'Album',title:'Song title',from:'Released from',to:'Released up to'},some=g=>matches(g).length,W=[];
+    for(const k in T)if(f[k])W.push([k,'',`${T[k]} is set to “${f[k]}”`,`Clear ${T[k].toLowerCase()}`]);
+    if(f.sorted)W.push(['sorted','',f.sorted==='no'?'you’ve sorted all of them':'none of them are sorted yet','Show sorted and unsorted']);
+    if(f.from3.length&&!f.loose)W.push(['loose','yes','they’re all in your other playlists too','Include those']);
+    if(f.added)W.push(['added','','of the date added','Any date added']);if(f.from3.length)W.push(['from3',[],'of the playlists picked','Search every playlist']);
+    const fix=W.filter(([k,v])=>some({...f,[k]:v}));why.replaceChildren();
+    const p=document.createElement('div');p.textContent=fix.length?`No songs match because ${fix[0][2]}.`:'No songs match this combination. Clear a few boxes and try again.';why.append(p);
+    const typed=W.filter(w=>w[0] in T);if(!fix.length&&typed.length){p.textContent=`No songs match. ${typed.map(w=>w[2]).join(', and ')}.`;why.append(btn('Clear what I typed',()=>{for(const w of typed.slice(1)){f[w[0]]='';el[w[0]].value=''}setTo(typed[0][0],'')}))}
+    for(const [k,v,,t] of fix.slice(0,3))why.append(btn(`${t} (${some({...f,[k]:v}).toLocaleString()} songs)`,()=>setTo(k,v)));
+  };
   const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true),see=btn('See list',()=>{LS.set('filter',f);songList()});
   const fill=(d,vals)=>{const n={};for(const v of vals)if(v)n[v]=(n[v]||0)+1;d.replaceChildren(...Object.entries(n).sort((a,b)=>b[1]-a[1]).slice(0,300).map(([v])=>{const o=document.createElement('option');o.value=v;return o}))};
-  function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=see.disabled=!n;
+  function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=see.disabled=!n;why.hidden=!!n;if(!n)explainNone();
     fill(dA,matches({...f,artist:'',album:''}).flatMap(r=>r[3]));fill(dB,matches({...f,album:''}).map(r=>r[4]))}
   $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),see,go);count();
 }
