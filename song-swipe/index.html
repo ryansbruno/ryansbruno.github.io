@@ -220,12 +220,45 @@ async function buildIndex(){
   }catch(e){if(!e.rest||!idx2.liked)throw e;clearTimeout(again);again=setTimeout(startIndex,Math.min(Math.max(e.until-Date.now(),0)+5000,2e9))}
   idx=Object.assign(idx2,{done:!!live});await saveIdx();note('');
 }
+/* ---------- the record: every choice you make, in order, never trimmed. Kept in this browser and, if you pick a file, in that file too ---------- */
+let log=[],fresh=[],logT=null,file=null,fileOk=false,fileErr='';
+const logReady=(async()=>{const a=await dbGet('log');if(Array.isArray(a))log=[...a,...log];navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{});file=await dbGet('logFile')||null;if(file)fileOk=await file.queryPermission({mode:'readwrite'}).catch(()=>'')==='granted'})().catch(()=>{});
+const listName=id=>id==='liked'?'Liked Songs':idx&&idx.lists[id]?idx.lists[id].name:'a playlist';
+/* finds a song's name from its Spotify ID or its key */
+function named(f,s){
+  if(s)return[s.title,s.artists||s.artist||'',s.uri];if(cur&&f([cur.uri,cur.key]))return[cur.title,cur.artists||cur.artist,cur.uri];
+  if(idx)for(const L of allRows())for(const r of L)if(f(r))return[r[2],r[3].join(', '),r[0]];
+  for(const h of LS.get('hist',[]))for(const r of h.liked)if(f(r))return[r[2],r[3].join(', '),r[0]];
+  return null}
+function record(what,list,song,uri,when){const [t,a,u]=song||['','',uri||''];const e=[when||Date.now(),what,list,t,a,u||uri||''];log.push(e);fresh.push(e);clearTimeout(logT);logT=setTimeout(saveLog,1200)}
+async function saveLog(){clearTimeout(logT);logT=null;await logReady;/* another open copy may have added entries too */const add=fresh;fresh=[];log=[...(await dbGet('log')||[]),...add];await dbSet('log',log);log.push(...fresh);await writeFile()}
+const csv=()=>'\ufeffTime,What you did,List,Song,Artist,Spotify ID\r\n'+log.map(([t,...x])=>[new Date(t).toLocaleString('sv'),...x].map(v=>{v=String(v);if(/^[=+@-]/.test(v))v="'"+v;return /[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\r\n')+'\r\n';
+let writing=Promise.resolve();
+function writeFile(){return writing=writing.then(async()=>{if(!file||!fileOk)return;try{const w=await file.createWritable();await w.write(csv());await w.close();fileErr=''}catch(e){fileErr=e.message;if(e.name==='NotAllowedError')fileOk=false}})}
+async function pickFile(){file=await showSaveFilePicker({suggestedName:'Song Swipe record.csv',types:[{description:'Spreadsheet',accept:{'text/csv':['.csv']}}]});fileOk=true;await dbSet('logFile',file);await saveLog()}
+/* the browser wants a click before a page may write to a file again after it is reopened */
+addEventListener('pointerup',async()=>{if(!file||fileOk||file.asked)return;file.asked=true;fileOk=await file.requestPermission({mode:'readwrite'}).catch(()=>'')==='granted';if(fileOk)saveLog()},true);
+function download(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv()],{type:'text/csv'}));a.download='Song Swipe record.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)}
+/* starts the record with what was already known before it existed */
+async function seedLog(){
+  await logReady;await sortedReady;if(LS.get('logged'))return;const old=[],put=(...x)=>old.push(x),names=new Map();
+  for(const L of allRows())for(const r of L){if(!names.has(r[1]))names.set(r[1],r);names.set(r[0],r)}
+  const h=LS.get('hist',[]);for(const x of h)for(const r of x.liked)names.set(r[0],r);const tell=r=>r?[r[2],r[3].join(', '),r[0]]:['','',''],now=Date.now();
+  for(const x of [...h].reverse()){for(const l of x.lists)put(x.at,'Removed',l.name,x.title,x.artist,((l.at||[])[0]||[])[0]||'');if(x.liked.length)put(x.at,'Removed','Liked Songs',x.title,x.artist,x.liked[0][0]);if(!x.lists.length&&!x.liked.length)put(x.at,'Removed','',x.title,x.artist,'')}
+  for(const x of [...LS.get('added',[])].reverse())put(x.at,'Added',x.name,x.s.title,x.s.artist,x.s.uri);
+  const seen=new Set(old.map(x=>x[5]+'|'+x[2]));
+  for(const [id,b] of Object.entries(box()))for(const [u,on] of Object.entries(b))if(!seen.has(u+'|'+listName(id)))put(now,on?'Added':'Removed',listName(id),...tell(names.get(u)).slice(0,2),u);
+  for(const k of sorted)put(now,'Sorted','Sorted',...(names.get(k)?tell(names.get(k)):[k.split('|')[0],k.split('|')[1]||'',uriOf.get(k)||'']));
+  LS.set('logged',true);log=[...old,...log];fresh=[...old,...fresh];await saveLog();
+}
+
 /* every change to Liked Songs or a playlist counts here at once and waits in a saved list, box = {list: {song: true to add, false to take out}}.
    They are sent together (40 songs a request for Liked Songs, 100 for a playlist) and stay in the list until Spotify accepts them */
 const LAG=()=>LS.get('lag',90000),box=()=>{const b=LS.get('box',{}),old=LS.get('lib');if(old){b.liked={...old,...b.liked};LS.del('lib');LS.set('box',b)}return b};
 const waitingFor=id=>box()[id]||{},unsent=()=>Object.values(box()).reduce((n,x)=>n+Object.keys(x).length,0);
 let held429=null,boxT=null,boxing=null,boxErr=null;
-function change(id,on,uris){
+function change(id,on,uris,s){
+  for(const u of uris)record(on?'Added':'Removed',listName(id),named(r=>r[0]===u,s&&s.uri===u?s:null),u);
   const b=box(),x=b[id]=b[id]||{};for(const u of uris)if(u in x&&x[u]!==on)delete x[u];else x[u]=on;if(!Object.keys(x).length)delete b[id];LS.set('box',b);
   if(idx)if(id==='liked')idx.liked.top=null;else if(idx.lists[id])idx.lists[id].own=true;boxSoon(LAG());status();
 }
@@ -251,7 +284,7 @@ function overlay(id,songs,before){const x=waitingFor(id),kept=(before||[]).filte
 /* songs removed before this list existed, where Spotify had refused the Liked Songs part */
 function finishOld(){
   const h=LS.get('hist',[]);let n=0,c=0;
-  for(const x of h)if(!x.ok){x.ok=true;c++;if(x.liked.length||Date.now()-x.at>6e8)continue;const k=songKey(x.title,x.artist),had=idx.liked.songs.filter(r=>r[1]===k);if(!had.length)continue;x.liked=had;idx.liked.songs=idx.liked.songs.filter(r=>r[1]!==k);change('liked',false,had.map(r=>r[0]));n++}
+  for(const x of h)if(!x.ok){x.ok=true;c++;if(x.liked.length||Date.now()-x.at>6e8)continue;const k=songKey(x.title,x.artist),had=idx.liked.songs.filter(r=>r[1]===k);if(!had.length)continue;x.liked=had;idx.liked.songs=idx.liked.songs.filter(r=>r[1]!==k);change('liked',false,had.map(r=>r[0]),{uri:had[0][0],title:x.title,artist:x.artist});n++}
   if(c)LS.set('hist',h);if(n)saveIdx();
 }
 const saveIdx=()=>{pushSoon();return dbSet('idx-'+idx.user,idx)};
@@ -259,7 +292,7 @@ const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries
 
 /* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
 let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray(a))sorted=new Set([...a,...sorted])});
-async function mark(key,on){await sortedReady;if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();status()}
+async function mark(key,on){await sortedReady;if(sorted.has(key)!==!!on)record(on?'Sorted':'Unsorted',on?'Sorted':'Unsorted',named(r=>r[1]===key)||[...key.split('|').slice(0,2),'']);if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();status()}
 
 /* ---------- two private playlists, Sorted and Unsorted: sorting a song moves it from one to the other, and every device reads them ---------- */
 const BAK='Sorted',UNS='Unsorted',OLD='Song Swipe: sorted songs',bakSeen=new Map(),unSeen=new Map(),uriOf=new Map(),two=()=>LS.get('two',true);
@@ -317,7 +350,7 @@ const allRows=()=>[idx.liked.songs,...Object.values(idx.lists).map(l=>l.songs)];
 const isNew=s=>!!(s&&idx&&idx.done&&s.type==='track'&&s.uri.startsWith('spotify:track:')&&!allRows().some(L=>L.some(r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key))));
 const addTarget=()=>({id:'liked',name:'Liked Songs',store:idx.liked});
 async function putIn(t,s,on){
-  change(t.id,on,[s.uri]);
+  change(t.id,on,[s.uri],s);
   if(on)t.store.songs.push([s.uri,s.key,s.title,s.all,s.album,s.year,new Date().toISOString().slice(0,10)]);else t.store.songs=t.store.songs.filter(r=>r[0]!==s.uri);
   await saveIdx();
 }
@@ -417,7 +450,7 @@ async function removeSong(s){
   if(had.length){change('liked',false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
   if(sorted.has(s.key)&&!failed.length){rec.key=s.key;sorted.delete(s.key);await dbSet('sorted',[...sorted])}
   await saveIdx();showButtons();
-  if(rec.lists.length||rec.liked.length)LS.set('hist',[rec,...LS.get('hist',[])].slice(0,100));
+  if(rec.lists.length||rec.liked.length)LS.set('hist',[rec,...LS.get('hist',[])].slice(0,1000));
   return {rec,failed};
 }
 async function restore(at){
@@ -426,7 +459,7 @@ async function restore(at){
     const l=rec.lists[0],own=idx&&idx.lists[l.id];
     while(l.at.length){
       const [uri,pos,old]=l.at[0];
-      if(waitingFor(l.id)[uri]===false)change(l.id,true,[uri]);else try{await api('POST',`/playlists/${l.id}/items`,{uris:[uri],position:pos})}
+      if(waitingFor(l.id)[uri]===false)change(l.id,true,[uri]);else try{await api('POST',`/playlists/${l.id}/items`,{uris:[uri],position:pos});record('Added',l.name,named(r=>r[0]===uri)||[rec.title,rec.artist,uri],uri)}
       catch(e){if(e.status!==400)throw e;await api('POST',`/playlists/${l.id}/items`,{uris:[uri]})}
       if(own){own.own=true;own.songs.splice(pos,0,old)}
       l.at.shift();LS.set('hist',h);
@@ -737,6 +770,9 @@ function showRemoved(){
   for(const r of h)line(r.title,r.artist+' · '+[...r.lists.map(l=>l.name),r.liked.length?'Liked Songs':''].filter(Boolean).join(', '),btn('Put back',async e=>{e.target.disabled=true;await doRestore(r.at,r.title);showRemoved()}));
   if(ad.length){head('Added for you when you kept a song');for(const r of ad)line(r.s.title,r.s.artist+' · '+r.name,btn('Take out',async e=>{e.target.disabled=true;try{await indexReady;await takeBack(r);showRemoved()}catch(x){e.target.disabled=false;$('dP').textContent=explain(x)}}))}
   if(blocked.size){const t=document.createElement('p');t.textContent='Blocked new songs';t.style.margin='16px 0 0';$('dL').append(t);for(const [k,[a,b]] of blocked)line(a,b,btn('Unblock',()=>{blocked.delete(k);saveBlocked();showRemoved()}))}
+  $('dP').textContent+=` Everything you do is also written to a record: ${log.length.toLocaleString()} entries so far. `+(file?fileOk&&!fileErr?`It’s being kept in “${file.name}” on this computer.`:`The copy in “${file.name}” has stopped updating. Pick the file again to carry on.`:'Right now it’s only in this browser.');
+  if(window.showSaveFilePicker&&!(file&&fileOk&&!fileErr))$('dB').append(btn('Keep a file on this computer',()=>pickFile().then(()=>showRemoved()).catch(e=>{if(e.name!=='AbortError')$('dP').textContent='Couldn’t save the file: '+e.message}),'main'));
+  $('dB').append(btn('Download the record',download));
   $('dB').append(closeB());
 }
 async function doRestore(at,title){try{await restore(at);say(`Put “${title}” back.`)}catch(e){say(`Couldn’t put it back completely: ${e.message}. Try again from Removed.`)}}
@@ -760,12 +796,12 @@ $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[
 let again=null;
 function startIndex(){
   clearTimeout(again);
-  const caughtUp=()=>{finishOld();boxSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
+  const caughtUp=()=>{seedLog().catch(()=>{});finishOld();boxSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
   const saved=(idx&&idx.done?Promise.resolve(true):openSaved()).catch(()=>false),full=saved.then(async was=>{if(was)caughtUp();if(was&&LS.get('un')&&Date.now()-LS.get('checked',0)<LS.get('checkEvery',9e5)){pushSoon();return}await buildIndex();idx.done=true;if(!was)caughtUp();await pull().then(()=>LS.set('checked',Date.now()),late)});
   indexReady=saved.then(was=>was||full);indexReady.catch(()=>{});
   full.catch(e=>{if(!LS.get('tok'))return;held429=e.rest?e:null;note(e.rest?(idx&&idx.done?'':e.message):'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
 }
-function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(boxT)flushBox();if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
+function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(logT)saveLog();if(boxT)flushBox();if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
   let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1500)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
 (async()=>{
   const q=new URLSearchParams(location.search);
