@@ -25,6 +25,7 @@ a{color:var(--ink)}
 .app{height:100dvh;max-width:520px;margin:auto;padding:calc(10px + env(safe-area-inset-top)) 18px calc(12px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
 .top{display:flex;gap:8px;align-items:center}
 #dB{flex-wrap:wrap}.sum{flex:1 0 100%;font-size:14px;line-height:1.4;color:var(--dim)}.sum:empty{display:none}
+#modes{margin-bottom:8px;max-height:92px;overflow:auto}#rmAll{color:var(--cut)}
 .why{display:grid;gap:8px;padding:12px;border-radius:12px;background:var(--line);font-size:14px;line-height:1.4}.why[hidden]{display:none}
 #status{color:var(--dim);font-size:13px;line-height:1.35;text-align:center;overflow-wrap:anywhere}#status:empty{display:none}
 .top button{padding:6px 12px;font-size:14px;flex:1}
@@ -309,7 +310,7 @@ async function finishBlocked(){
   LS.set('fixed2',true);await saveBlocked();if(n){keepSess();say(`Finished removing ${n} song${n>1?'s':''} you’d already said Remove to. They’re in History if you want any back.`)}
 }
 /* when each song was last taken out of each list here. If a list read from Spotify still has it, and it wasn't added again since, that reading is out of date: leave it out and ask again */
-function tombs(id){const m=new Map();for(const h of LS.get('hist',[]))for(const k of (id==='liked'?h.liked.length:h.lists.some(l=>l.id===id))?[songKey(h.title,h.artist),...(id==='liked'?h.liked.map(r=>rekey(r[1])):[])]:[])if(!m.has(k))m.set(k,h.at);return m}
+function tombs(id){const m=new Map();for(const h of LS.get('hist',[]))if(!h.dup)for(const k of (id==='liked'?h.liked.length:h.lists.some(l=>l.id===id))?[songKey(h.title,h.artist),...(id==='liked'?h.liked.map(r=>rekey(r[1])):[])]:[])if(!m.has(k))m.set(k,h.at);return m}
 const saveIdx=()=>{pushSoon();return dbSet('idx-'+idx.user,idx)};
 const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries(idx.lists).filter(([id])=>!off.has(id))};
 
@@ -494,7 +495,7 @@ async function removeSong(s){
   if(had.length){change('liked',false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
   if(sorted.has(s.key)&&!failed.length){rec.key=s.key;sorted.delete(s.key);await dbSet('sorted',[...sorted])}
   await saveIdx();showButtons();
-  if(rec.lists.length||rec.liked.length){const h=[rec,...LS.get('hist',[])];if(h.length>1000)LS.set('cutBase',LS.get('cutBase',0)+h.length-1000);LS.set('hist',h.slice(0,1000))}
+  if(rec.lists.length||rec.liked.length){const h=[rec,...LS.get('hist',[])];if(h.length>4000)LS.set('cutBase',LS.get('cutBase',0)+h.length-4000);LS.set('hist',h.slice(0,4000))}
   return {rec,failed};
 }
 async function restore(at){
@@ -677,11 +678,11 @@ $('shuf').onclick=async()=>{
   try{
     if(sess){
       const s=sess,i=place(cur),now=i>=0?s.batch[i]:null,old=[s.batch,s.rest,s.shuffled,s.smart],left=[...s.batch.slice(i+1),...s.rest].filter(r=>!r[7]);if(smart)say('Finding songs you don’t have…');
-      s.rest=on?spread(left):left.sort((a,b)=>s.order.get(a[1])-s.order.get(b[1]));s.shuffled=on;s.smart=smart;s.found=0;
+      s.rest=on?spread(left):left.sort(byArtist);s.shuffled=on;s.smart=smart;s.found=0;
       let ok=false;try{ok=await nextBatch(now,play?play.progress_ms+(play.is_playing?Date.now()-stamp:0):0)}finally{if(!ok&&sess)[s.batch,s.rest,s.shuffled,s.smart]=old}
       if(!ok){showShuffle();$('shuf').disabled=!cur;return}
     }else{await api('PUT','/me/player/shuffle?state='+on);if(play)play.shuffle_state=on;setTimeout(poll,700)}
-    say(smart?(sess&&sess.found?`Smart shuffle is on, with ${sess.found} songs you don’t have mixed in.`:'Smart shuffle is on, but I couldn’t find new songs by these artists.'):on?(sess?'Shuffle is on. Press again for smart shuffle.':'Shuffle is on. For smart shuffle, choose songs in Filter first, or turn on Smart Shuffle in the Spotify app.'):'Shuffle is off. Songs play in list order.');
+    say(smart?(sess&&sess.found?`Smart shuffle is on, with ${sess.found} songs you don’t have mixed in.`:'Smart shuffle is on, but I couldn’t find new songs by these artists.'):on?(sess?'Shuffle is on. Press again for smart shuffle.':'Shuffle is on. For smart shuffle, choose songs in Filter first, or turn on Smart Shuffle in the Spotify app.'):'Shuffle is off. Songs play by artist, then song title.');
   }catch(e){say(explain(e))}
   showShuffle();showNext();$('shuf').disabled=!cur;
 };
@@ -706,7 +707,7 @@ function startSdk(){
 $('here').onclick=async()=>{say('Starting the player…');try{const id=await startSdk();if(cur){await api('PUT','/me/player',{device_ids:[id],play:true});say('Playing in this browser.')}else{say('Ready. Choose what to play.');choosePlay()}setTimeout(poll,900)}catch(e){say(explain(e))}};
 
 /* ---------- dialogs ---------- */
-function dialog(t,p){$('dT').textContent=t;$('dP').textContent=p;$('dL').replaceChildren();$('dB').replaceChildren();$('dlg').className='';$('dL').onscroll=null;$('sq')?.remove();if(!$('dlg').open)$('dlg').showModal()}
+function dialog(t,p){$('dT').textContent=t;$('dP').textContent=p;$('dL').replaceChildren();$('dB').replaceChildren();$('dlg').className='';$('dL').onscroll=null;$('sq')?.remove();$('modes')?.remove();if(!$('dlg').open)$('dlg').showModal()}
 function btn(txt,fn,main){const b=document.createElement('button');b.textContent=txt;if(main)b.className='main';b.onclick=fn;return b}
 function line(text,small,ctrl,label){const d=document.createElement(label?'label':'div');d.className='item';const s=document.createElement('span');s.textContent=text;if(small){const m=document.createElement('small');m.textContent=small;s.append(m)}d.append(s,ctrl);$('dL').append(d)}
 const closeB=()=>btn('Close',()=>$('dlg').close());
@@ -719,7 +720,7 @@ async function chooseLists(){
   const opt=(k,a,b)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,true);line(a,b,c,true);return c};
   const w=opt('wait','Wait for me after each song','Songs you start here pause at the end until you’ve said what to do with them. Songs you start in Spotify itself play on as normal'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
   const tw=opt('two','Keep Sorted and Unsorted playlists',LS.get('bak')&&two()?`Songs in Sorted: ${synced.size}. In Unsorted: ${un.map.size}. Songs move over as you sort them.${bakErr?' The latest changes aren’t saved yet.':''}`:'Two private playlists in your Spotify. Songs move over as you sort them.');
-  $('dB').append(btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
+  $('dB').append(btn('Find duplicates',dupes),btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
 }
 /* ---------- filter: choose which songs to go through ---------- */
 let sess=null;
@@ -769,7 +770,7 @@ async function choosePlay(){
   add('artist','Artist',inp('Any artist'),true);add('album','Album',inp('Any album'),true);add('title','Song title contains',inp('Any title'),true);
   add('from','Released from',inp('Year','numeric'));add('to','Released up to',inp('Year','numeric'));
   add('added','Date added',sel([['','Any time'],['n30','Last 30 days'],['n90','Last 3 months'],['o90','Over 3 months ago'],['o180','Over 6 months ago'],['o365','Over a year ago']]));
-  add('order','Order',sel([['shuffle','Shuffled'],['smart','Smart shuffle, with new songs'],['list','In list order']]));
+  add('order','Order',sel([['shuffle','Shuffled'],['smart','Smart shuffle, with new songs'],['list','By artist, then song']]));
   const dA=sugg('artist'),dB=sugg('album');
   const why=document.createElement('div');why.className='w why';why.hidden=true;box.prepend(why);
   const setTo=(k,v)=>{f[k]=v;if(el[k])el[k].value=v;paint.forEach(x=>x());count();$('dL').scrollTop=0};
@@ -794,20 +795,21 @@ async function choosePlay(){
     const where=f.from3.length?f.from3.length>1?'in all the playlists you picked':f.from3[0]==='liked'?'in Liked Songs':'in this playlist':'in your lists';
     sum.textContent=`${num(all)} songs ${where}.${out.length?` Left out: ${out.join(', ')}. That leaves ${num(n)}.`:''}`;
   };
-  const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true),see=btn('See list',()=>{LS.set('filter',f);songList()});
+  const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true),see=btn('See list',()=>{listMode='';LS.set('filter',f);songList()});
   const fill=(d,vals)=>{const n={};for(const v of vals)if(v)n[v]=(n[v]||0)+1;d.replaceChildren(...Object.entries(n).sort((a,b)=>a[0].localeCompare(b[0],undefined,{sensitivity:'base',ignorePunctuation:true,numeric:true})).map(([v])=>{const o=document.createElement('option');o.value=v;return o}))};
   function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=see.disabled=!n;why.hidden=!!n;if(!n)explainNone();tellCount(n);
     fill(dA,matches({...f,artist:'',album:''}).flatMap(r=>r[3]));fill(dB,matches({...f,album:''}).map(r=>r[4]))}
   $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),see,go);count();
 }
 const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const abc=new Intl.Collator(undefined,{sensitivity:'base',ignorePunctuation:true,numeric:true}),byArtist=(a,b)=>abc.compare(a[3][0]||'',b[3][0]||'')||abc.compare(a[2],b[2]);
 /* a random order, then nudged so one artist doesn't come up twice within three songs, when there's a choice */
 function spread(rows){const a=mix(rows),w=r=>r&&(r[3][0]||'').toLowerCase();for(let i=1;i<a.length;i++){const near=[1,2,3].map(d=>w(a[i-d]));if(!near.includes(w(a[i])))continue;for(let j=i+1;j<Math.min(a.length,i+60);j++)if(!near.includes(w(a[j]))){[a[i],a[j]]=[a[j],a[i]];break}}return a}
 /* the list being played is remembered, so a reload doesn't lose it */
 const keepSess=()=>dbSet('sess',sess).catch(()=>{});
 function dropSess(){sess=null;note('');keepSess()}
 function playSongs(rows,f,first){
-  const order=new Map(rows.map((r,i)=>[r[1],i])),shuffled=f.order!=='list';rows=shuffled?spread(rows):[...rows];
+  const shuffled=f.order!=='list',order=new Map();rows=shuffled?spread(rows):[...rows].sort(byArtist);
   if(first){const i=rows.findIndex(r=>r[1]===first[1]);if(i>0)rows=shuffled?[first,...rows.filter((_,j)=>j!==i)]:[...rows.slice(i),...rows.slice(0,i)]}
   const name=[f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and ')&&(f.loose?'In ':'Only ')+f.from3.map(id=>id==='liked'?'Liked Songs':idx.lists[id].name).join(' and '),f.sorted&&{no:'songs you haven’t sorted',yes:'songs you’ve sorted'}[f.sorted],f.artist,f.album,f.title&&`“${f.title}”`,(f.from||f.to)&&`${f.from||'…'}–${f.to||'…'}`].filter(Boolean).join(', ')||'All songs';
   sess={rest:rows,batch:[],order,shuffled,smart:f.order==='smart',no:f.sorted==='no',found:0,since:Date.now(),fixed:0,away:0,seen:new Set(),from:[...f.from3],name,gone:new Set()};return nextBatch().catch(e=>say(explain(e)));
@@ -825,19 +827,108 @@ async function nextBatch(now,at){
   await api('PUT','/me/player/shuffle?state=false&device_id='+encodeURIComponent(d.id)).catch(()=>{});
   await api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:q.map(r=>r[0]),...(now&&at>0?{position_ms:Math.floor(at)}:{})});
   s.batch=q;lastAt=-1;s.rest=s.rest.slice(take);
-  s.since=Date.now();s.fixed=0;keepSess();note(s.name);setTimeout(poll,900);return true;
+  s.since=Date.now();s.fixed=0;keepSess();note('');setTimeout(poll,900);return true;
 }
 /* ---------- song list: scroll everything that matches the filter, tap one to play it ---------- */
+/* ---------- many songs at once ---------- */
+function keepHist(recs){const h=[...recs,...LS.get('hist',[])];if(h.length>4000)LS.set('cutBase',LS.get('cutBase',0)+h.length-4000);LS.set('hist',h.slice(0,4000))}
+const plural=(n,w='song')=>`${n.toLocaleString()} ${w}${n===1?'':'s'}`;
+async function removeMany(rows){
+  await indexReady;const at=Date.now(),recs=new Map();rows.forEach((r,i)=>{if(!recs.has(r[1]))recs.set(r[1],{id:r[0].split(':')[2],title:r[2],artist:r[3][0]||'',at:at+i,ok:true,lists:[],liked:[]})});
+  for(const [id,l] of cleaned()){
+    const uris=new Set();l.songs.forEach((r,i)=>{const x=recs.get(r[1]);if(!x||!r[0])return;uris.add(r[0]);let e=x.lists.find(e=>e.id===id);if(!e)x.lists.push(e={id,name:l.name,at:[]});e.at.push([r[0],i,r])});
+    if(uris.size){change(id,false,[...uris]);l.songs=l.songs.filter(r=>!uris.has(r[0]))}
+  }
+  const had=idx.liked.songs.filter(r=>r[0]&&recs.has(r[1]));if(had.length){change('liked',false,[...new Set(had.map(r=>r[0]))]);for(const r of had)recs.get(r[1]).liked.push(r);idx.liked.songs=idx.liked.songs.filter(r=>!recs.has(r[1]))}
+  for(const [k,x] of recs)if(sorted.delete(k))x.key=k;await dbSet('sorted',[...sorted]);
+  const done=[...recs.values()].filter(x=>x.lists.length||x.liked.length);keepHist(done);if(sess)for(const k of recs.keys())sess.gone.add(k);await saveIdx();return done;
+}
+/* puts a whole group back. Ones not yet sent to Spotify are simply cancelled; others go back at the end of their playlists */
+async function restoreMany(recs){
+  const ids=new Set(recs.map(x=>x.at));
+  for(const x of recs){
+    for(const e of x.lists){const l=idx.lists[e.id];if(!l)continue;change(e.id,true,[...new Set(e.at.map(a=>a[0]))]);for(const [,pos,row] of e.at)l.songs.splice(pos,0,row)}
+    if(x.liked.length){change('liked',true,x.liked.map(r=>r[0]));idx.liked.songs.push(...x.liked)}
+    if(x.key)sorted.add(x.key);if(sess)sess.gone.delete(songKey(x.title,x.artist))}
+  await dbSet('sorted',[...sorted]);LS.set('hist',LS.get('hist',[]).filter(x=>!ids.has(x.at)));await saveIdx();showButtons();
+}
+async function keepMany(rows){await sortedReady;const ks=[];for(const r of rows)if(!sorted.has(r[1])){sorted.add(r[1]);ks.push(r[1]);record('Sorted','Sorted',[r[2],r[3].join(', '),r[0]])}await dbSet('sorted',[...sorted]);pushSoon();showButtons();return ks}
+/* the next 100 songs are already with Spotify, so send a fresh list if any of them were just dealt with */
+async function freshQueue(){
+  const s=sess;if(!s||busy)return;const i=place(cur),out=r=>s.gone.has(r[1])||(s.no&&sorted.has(r[1])),after=s.batch.slice(i+1),here=i>=0&&out(s.batch[i]);
+  if(!here&&!after.some(out))return;const was=play&&play.is_playing,old=s.rest,now=i>=0&&!here?s.batch[i]:null;s.rest=[...after,...s.rest].filter(r=>!out(r));
+  let ok=false;try{ok=await nextBatch(now,now&&play?play.progress_ms+(was?Date.now()-stamp:0):0);if(ok&&!was&&now)await api('PUT','/me/player/pause')}catch(e){s.rest=old;say(explain(e))}
+}
+/* asks once, saying exactly what will happen */
+function askMany(kind,rows,what){
+  const kept=rows.filter(r=>sorted.has(r[1])),cut=kind==='remove';let skip=cut&&kept.length>0;
+  dialog('','');const L=$('dL'),go=btn('',async()=>{
+    go.disabled=true;const list=pick();
+    try{
+      if(cut){const recs=await removeMany(list);$('dlg').close();showButtons();await freshQueue();say(`Removed ${plural(recs.length)}${what}. They count as sorted.`,null,async()=>{await restoreMany(recs);say(`Put ${plural(recs.length)} back.`)})}
+      else{const ks=await keepMany(list);$('dlg').close();await freshQueue();say(`Marked ${plural(ks.length)}${what} as sorted.`,null,async()=>{for(const k of ks){sorted.delete(k)}await dbSet('sorted',[...sorted]);pushSoon();showButtons();say(`${plural(ks.length)} unsorted again.`)})}
+    }catch(e){go.disabled=false;$('dP').textContent=explain(e)}
+  },true);
+  const pick=()=>cut?(skip?rows.filter(r=>!sorted.has(r[1])):rows):rows.filter(r=>!sorted.has(r[1]));
+  const paint=()=>{const n=pick().length;$('dT').textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}?`:'Nothing to change';go.textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}`:'Nothing to change';go.disabled=!n;
+    $('dP').textContent=cut?`Everything listed here${what} comes out of Liked Songs and every playlist you’ve ticked. You can undo it right after, or put songs back one by one from History.`:`Everything listed here${what} stays where it is and counts as sorted.`;
+    L.replaceChildren();if(cut&&kept.length){const c=document.createElement('input');c.type='checkbox';c.checked=skip;c.onchange=()=>{skip=c.checked;paint()};line(`Leave out the ${plural(kept.length)} you’ve already kept`,'',c,true)}
+    for(const r of pick().slice(0,400)){const d=document.createElement('div');d.className='song';d.textContent=r[2];const m=document.createElement('small');m.textContent=[r[3].join(', '),r[4]].filter(Boolean).join(' · ');d.append(m);L.append(d)}if(n>400){const d=document.createElement('p');d.textContent=`and ${(n-400).toLocaleString()} more`;L.append(d)}};
+  paint();$('dB').append(btn('Go back',songList),go);
+}
+/* ---------- duplicates: the same song more than once in one list ---------- */
+function findDupes(id){
+  const songs=id==='liked'?idx.liked.songs:idx.lists[id].songs,by=new Map(),liked=new Set(idx.liked.songs.map(r=>r[0]));songs.forEach((r,i)=>{if(!r[0].startsWith('spotify:track:'))return;if(!by.has(r[1]))by.set(r[1],[]);by.get(r[1]).push({r,i})});
+  const out=[];for(const g of by.values())if(g.length>1){const keep=(id!=='liked'&&g.find(x=>liked.has(x.r[0])))||g[0];for(const x of g)if(x!==keep)out.push({...x,keep})}return out;
+}
+/* other versions: the same artist and basic title, but live, demo, acoustic, remix and so on. Shown, never ticked for you */
+const basic=t=>String(t).toLowerCase().replace(/[’‘]/g,"'").replace(/\s*[(\[].*$/,'').replace(/\s+[-–—]\s.*$/,'').replace(/[^\p{L}\p{N} ]/gu,'').trim();
+function findVersions(id){
+  const songs=id==='liked'?idx.liked.songs:idx.lists[id].songs,by=new Map(),dup=new Set(findDupes(id).map(x=>x.i));songs.forEach((r,i)=>{const b=basic(r[2]);if(!b||dup.has(i)||!r[0].startsWith('spotify:track:'))return;const k=b+'|'+(r[3][0]||'').toLowerCase();if(!by.has(k))by.set(k,[]);by.get(k).push({r,i})});
+  const out=[];for(const g of by.values())if(g.length>1){const keep=[...g].sort((a,b)=>a.r[2].length-b.r[2].length||a.i-b.i)[0];for(const x of g)if(x!==keep)out.push({...x,keep,ver:true})}return out;
+}
+async function dupes(){
+  if(!await ready())return;dialog('Duplicates','Songs that are in the same playlist more than once. A remaster counts as the same song. Live, demo, acoustic and remix versions are listed separately.');
+  for(const [id,name] of choices()){const d=findDupes(id).length,v=findVersions(id).length,n=d+v;const b=btn(n?'Review':'None',()=>reviewDupes(id,name));b.disabled=!n;line(name,[d&&plural(d,'duplicate'),v&&plural(v,'other version')].filter(Boolean).join(', '),b)}
+  $('dB').append(btn('Go back',chooseLists),closeB());
+}
+function reviewDupes(id,name){
+  const D=findDupes(id),V=findVersions(id),on=new Set(D),go=btn('',async()=>{
+    go.disabled=true;const list=[...on],store=id==='liked'?idx.liked:idx.lists[id],at=Date.now();
+    try{
+      const stay=new Set(store.songs.filter((r,i)=>!list.some(x=>x.i===i)).map(r=>r[0])),same=list.filter(x=>stay.has(x.r[0])),diff=list.filter(x=>!stay.has(x.r[0]));
+      const recs=diff.map((x,i)=>({id:x.r[0].split(':')[2],title:x.r[2],artist:x.r[3][0]||'',at:at+i,ok:true,dup:!x.ver,lists:id==='liked'?[]:[{id,name,at:[[x.r[0],x.i,x.r]]}],liked:id==='liked'?[x.r]:[]}));
+      if(diff.length)change(id,false,[...new Set(diff.map(x=>x.r[0]))]);
+      const drop=new Set(list.map(x=>x.i));store.songs=store.songs.filter((r,i)=>!drop.has(i));keepHist(recs);await saveIdx();
+      /* the very same track twice: Spotify can only take out every copy, so put one back straight after */
+      for(const u of new Set(same.map(x=>x.r[0]))){await api('DELETE',`/playlists/${id}/items`,{items:[{uri:u}]});store.own=true;try{await api('POST',`/playlists/${id}/items`,{uris:[u],position:Math.max(0,store.songs.findIndex(r=>r[0]===u))})}catch{change(id,true,[u])}}
+      $('dlg').close();showButtons();say(`Took ${plural(list.length)} out of ${name}.`,null,recs.length?async()=>{await restoreMany(recs);say(`Put ${plural(recs.length)} back in ${name}.`)}:null);
+    }catch(e){go.disabled=false;$('dP').textContent=explain(e)}
+  },true);
+  const paint=()=>{go.textContent=on.size?`Remove ${plural(on.size)}`:'Nothing ticked';go.disabled=!on.size};
+  dialog(`Duplicates in ${name}`,`Ticked songs come out of ${name} only. One copy of each always stays.`);
+  const row1=x=>{const c=document.createElement('input');c.type='checkbox';c.checked=on.has(x);c.onchange=()=>{c.checked?on.add(x):on.delete(x);paint()};line(x.r[2],`${x.r[3].join(', ')}. Takes out the copy from “${x.r[4]||'unknown album'}”, keeps ${x.keep.r[0]===x.r[0]?'the other, identical one':`“${x.keep.r[2]}” from “${x.keep.r[4]||'unknown album'}”`}`,c,true);return c};
+  const head=t=>{const h=document.createElement('p');h.textContent=t;h.style.margin='14px 0 0';h.style.fontWeight='600';$('dL').append(h)};
+  if(D.length){head(plural(D.length,'duplicate'));D.forEach(row1)}
+  if(V.length){head(`${plural(V.length,'other version')} of songs you also have here`);const all=document.createElement('input');all.type='checkbox';line('Tick all other versions','',all,true);const cs=V.map(row1);all.onchange=()=>{cs.forEach((c,i)=>{c.checked=all.checked;all.checked?on.add(V[i]):on.delete(V[i])});paint()}}
+  paint();$('dB').append(btn('Go back',dupes),go);
+}
+let listMode='',listTerm='';
 async function songList(){
   if(!await ready())return;
   const was=LS.get('filter',{}),f={};for(const k in BLANK)f[k]=was[k]??BLANK[k];f.from3=f.from3.filter(id=>choices().some(c=>c[0]===id));
-  const rows=matches(f);dialog('Song list','');$('dlg').className='tall';
-  const q=document.createElement('input');q.type='search';q.id='sq';q.placeholder='Search this list';q.setAttribute('aria-label','Search this list');$('dL').before(q);
-  const L=$('dL');let show=[],n=0;
+  let rows=matches(f).sort(byArtist);dialog('Song list','');$('dlg').className='tall';
+  /* jump to everything by the artist, or on the album, that's playing, whatever the filter says */
+  const every=matches({...BLANK}).sort(byArtist),me=cur&&every.find(r=>cur.uris.includes(r[0])||r[1]===cur.key),main=me?me[3][0]||'':cur?cur.artist:'',album=me?me[4]:cur?cur.album:'';
+  const M={'':['My filter',()=>matches(f).sort(byArtist),'']};if(main)M.artist=[`All by ${main}`,()=>every.filter(r=>(r[3][0]||'')===main),` by ${main}`];if(album&&main)M.album=[`Album: ${album}`,()=>every.filter(r=>r[4]===album&&(r[3][0]||'')===main),` on ${album}`];
+  if(!M[listMode]||(listMode&&!M[listMode][1]().length))listMode='';rows=M[listMode][1]();
+  const chips=document.createElement('div');chips.className='chips';chips.id='modes';for(const k in M){const b=btn(M[k][0],()=>{listMode=k;songList()});if(k===listMode)b.className='in';b.setAttribute('aria-pressed',k===listMode);chips.append(b)}
+  const q=document.createElement('input');q.type='search';q.id='sq';q.placeholder='Search this list';q.setAttribute('aria-label','Search this list');$('dL').before(q);if(cur)q.before(chips);
+  const L=$('dL');let show=[],n=0;const label=()=>q.value.trim()?` matching “${q.value.trim()}”`:M[listMode][2],rm=btn('',()=>{listTerm=q.value;askMany('remove',show,label())}),kp=btn('',()=>{listTerm=q.value;askMany('keep',show,label())});rm.id='rmAll';
   const more=()=>{for(const r of show.slice(n,n+80)){const b=document.createElement('button');b.className='song'+(cur&&cur.key===r[1]?' on':'');b.textContent=r[2];const m=document.createElement('small');m.textContent=[r[3].join(', '),r[4],cur&&cur.key===r[1]?'playing':sorted.has(r[1])?'sorted':''].filter(Boolean).join(' · ');b.append(m);b.onclick=()=>{$('dlg').close();say(`Starting “${r[2]}”…`);playSongs(rows,f,r)};L.append(b)}n+=80};
-  const fill=()=>{const t=q.value.trim().toLowerCase();show=t?rows.filter(r=>[r[2],r[4],...r[3]].some(x=>x.toLowerCase().includes(t))):rows;n=0;L.replaceChildren();L.scrollTop=0;more();$('dP').textContent=`${show.length} song${show.length===1?'':'s'}${rows.length===new Set(allRows().flatMap(x=>x.map(r=>r[1])).filter(Boolean)).size?'':' matching your filter'}. Tap one to play it, and the rest of the list follows.`};
-  L.onscroll=()=>{if(L.scrollTop+L.clientHeight>L.scrollHeight-500&&n<show.length)more()};q.oninput=fill;fill();
-  $('dB').append(btn('Change filter',choosePlay),closeB());
+  const fill=()=>{const t=q.value.trim().toLowerCase();show=t?rows.filter(r=>[r[2],r[4],...r[3]].some(x=>x.toLowerCase().includes(t))):rows;n=0;L.replaceChildren();L.scrollTop=0;more();$('dP').textContent=`${plural(show.length)}${listMode?M[listMode][2]:''}. Tap one to play it, and the rest of the list follows. Remove all and Keep all work on every song in this list.`;rm.textContent=`Remove all ${show.length.toLocaleString()}`;kp.textContent=`Keep all ${show.length.toLocaleString()}`;rm.disabled=kp.disabled=!show.length};
+  L.onscroll=()=>{if(L.scrollTop+L.clientHeight>L.scrollHeight-500&&n<show.length)more()};q.oninput=fill;q.value=listTerm;listTerm='';fill();
+  $('dB').append(rm,kp,btn('Change filter',choosePlay),closeB());
 }
 const place=s=>sess&&s?sess.batch.findIndex(r=>s.uris.includes(r[0])||r[1]===s.key):-1;
 const atEnd=s=>sess&&sess.batch.length&&place(s)===sess.batch.length-1;
@@ -850,7 +941,7 @@ function takeOutButton(b,s,id,name,store){
       const found=store.songs.map((r,i)=>[r[0],i,r]).filter(x=>mine(x[2])),uris=[...new Set(found.map(x=>x[0]))];
       const x={id:s.id,title:s.title,artist:s.artist,at:Date.now(),ok:true,lists:id==='liked'?[]:[{id,name,at:found}],liked:id==='liked'?found.map(f=>f[2]):[]};
       change(id,false,uris);store.songs=store.songs.filter(r=>!uris.includes(r[0]));
-      LS.set('hist',[x,...LS.get('hist',[])].slice(0,1000));LS.set('nofile',[tag,...LS.get('nofile',[])].slice(0,500));
+      LS.set('hist',[x,...LS.get('hist',[])].slice(0,4000));LS.set('nofile',[tag,...LS.get('nofile',[])].slice(0,500));
       await saveIdx();rec=x;b.textContent='Undo';b.closest('.item').querySelector('small').textContent='Taken out';
       const left=allRows().some(L=>L.some(mine));say(`Took “${s.title}” out of ${name}.${left?'':' It isn’t in any of your lists now.'}`);
     }else{const at=rec.at;await restore(at);LS.set('nofile',LS.get('nofile',[]).filter(t=>t!==tag));rec=null;b.textContent='Take out';b.closest('.item').querySelector('small').textContent='It’s in here';say(`Put “${s.title}” back in ${name}.`)}
@@ -892,7 +983,7 @@ function showRemoved(){
   $('dB').append(closeB());
 }
 async function doRestore(at,title){try{await restore(at);say(`Put “${title}” back.`)}catch(e){say(`Couldn’t put it back completely: ${e.message}. Try again from Removed.`)}}
-$('songs').onclick=songList;$('bLists').onclick=chooseLists;$('bPlay').onclick=$('bPick').onclick=choosePlay;$('bHist').onclick=showRemoved;
+$('songs').onclick=()=>{listMode='';songList()};$('bLists').onclick=chooseLists;$('bPlay').onclick=$('bPick').onclick=choosePlay;$('bHist').onclick=showRemoved;
 
 let undoAt=null,undoFn=null;
 function say(m,at,fn){$('msg').textContent=m;undoAt=at||null;undoFn=fn||null;$('undo').hidden=!at&&!fn}
