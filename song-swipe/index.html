@@ -421,17 +421,33 @@ function keepIt(s,word){
 
 /* ---------- a song waits for your answer ---------- */
 /* the page pauses Spotify as a song ends. It never uses Spotify's repeat; an earlier version did, so that is switched off once if it was left on */
-/* only while you're really using this page: it's on screen, and either it chose the songs or you've touched it in the last 10 minutes. Otherwise Spotify plays on as normal */
+/* songs you started from Song Swipe wait even if this page is behind another window. Songs started in Spotify itself wait only while this page is on screen and was touched in the last 10 minutes */
 let touched=0;for(const e of ['pointerdown','keydown'])addEventListener(e,()=>{touched=Date.now()},true);
-const waiting=()=>LS.get('wait',true)&&!document.hidden&&!!((sess&&cur&&place(cur)>=0)||Date.now()-touched<6e5);let ended=null,tries=0;
+const waiting=()=>LS.get('wait',true)&&!!((sess&&cur&&place(cur)>=0)||(!document.hidden&&Date.now()-touched<6e5));let ended=null,tries=0;
 async function hold(p){
   if(!p||busy||tries>3||!p.repeat_state)return;
   if(p.repeat_state!=='track'||(LS.get('unrep')&&!LS.get('held'))){LS.set('unrep',true);LS.del('held');return}
   try{await api('PUT','/me/player/repeat?state=off');p.repeat_state='off';LS.set('unrep',true);LS.del('held')}catch{tries++}
 }
+let endedAt=0;
+async function stopHere(s,p){ended=s.uri;endedAt=Date.now();await api('PUT','/me/player/pause');play={...(p||play),is_playing:false,progress_ms:s.ms};stamp=Date.now();showPP();look(0);setTimeout(poll,900)}
 async function endPause(s){
-  ended=s.uri;try{const p=await getState();if(!p||p.item.uri!==s.uri||!p.is_playing||kept===s.uri||busy||(p.progress_ms>6000&&p.progress_ms<s.ms-6000)){ended=null;return}
-    await api('PUT','/me/player/pause');if(play)play.is_playing=false;showPP();look(0)}catch{ended=null}
+  ended=s.uri;endedAt=Date.now();try{const p=await getState();
+    if(!p||!p.is_playing||kept===s.uri||busy||cur!==s){ended=null;return}
+    if(p.item.uri!==s.uri?p.progress_ms>2e4:(p.progress_ms>6000&&p.progress_ms<s.ms-6000)){ended=null;return}
+    await stopHere(s,p)}catch{ended=null}
+}
+/* did Spotify slip on to the next song by itself (crossfade, or a slow answer)? Only right around the end, so pressing next in Spotify still works */
+function slipped(p,n){
+  if(!cur||!p||!p.is_playing||!n||n.uri===cur.uri||cur.type!=='track'||kept===cur.uri||!play||!waiting()||p.progress_ms>2e4)return false;
+  if(Date.now()-touched<3000)return false; /* you just chose something here */
+  if(ended===cur.uri)return Date.now()-endedAt<5000;
+  const at=play.progress_ms+(play.is_playing?Date.now()-stamp:0);return play.is_playing&&at>cur.ms-14e3&&at<cur.ms+2e4;
+}
+/* play the finished song again, stepping back if Spotify had already moved on */
+async function replay(s){
+  const p=await getState();if(p&&p.item.uri!==s.uri){await api('POST','/me/player/previous');await sleep(500)}
+  await api('PUT','/me/player/seek?position_ms=0');await api('PUT','/me/player/play').catch(e=>{if(e.status!==403)throw e});ended=null;if(play){play.progress_ms=0;play.is_playing=true;stamp=Date.now()}showTime(0);showPP();look(0);
 }
 
 /* suggestions: songs you don't have, by artists in the songs you chose */
@@ -507,6 +523,8 @@ async function poll(){
   try{const p=await getState();if(drag||busy)return;const n=p?toSong(p.item):null;
     /* Spotify forgets what it was playing after a long pause: keep the card, it still needs an answer */
     if(!p&&cur&&ended===cur.uri)return;
+    if(slipped(p,n)){await stopHere(cur,p);return}
+    if(cur&&ended===cur.uri&&n&&n.uri!==cur.uri&&!p.is_playing)return;
     /* the last song of a batch ended by itself: send the next batch */
     if(atEnd(cur)&&(!n||(n.uri!==cur.uri&&place(n)<0)||(n.uri===cur.uri&&!p.is_playing&&p.progress_ms<1000&&play&&play.is_playing&&(kept===cur.uri||!waiting())))){cur=null;await nextBatch();return}
     if(sess&&p&&Date.now()-sess.since>2500){
@@ -604,7 +622,7 @@ $('fwd').onclick=async()=>{if(!cur||busy)return;const s=cur;busy=true;look(0);tr
 /* back works like in Spotify: the start of this song, or the one before if you're in the first 3 seconds */
 $('back').onclick=async()=>{
   if(!cur||busy)return;const s=cur,at=play?play.progress_ms+(play.is_playing?Date.now()-stamp:0):0;busy=true;
-  const start=async()=>{await api('PUT','/me/player/seek?position_ms=0');if(play){play.progress_ms=0;stamp=Date.now()}if(ended===s.uri){ended=null;await api('PUT','/me/player/play');if(play)play.is_playing=true}showTime(0)};
+  const start=async()=>{if(ended===s.uri)return replay(s);await api('PUT','/me/player/seek?position_ms=0');if(play){play.progress_ms=0;stamp=Date.now()}if(ended===s.uri){ended=null;await api('PUT','/me/player/play');if(play)play.is_playing=true}showTime(0)};
   try{
     if(at>3000)await start();
     else{let went=true;try{await api('POST','/me/player/previous')}catch(e){if(e.rest||e.status!==403)throw e;went=false;await start()}
@@ -612,7 +630,7 @@ $('back').onclick=async()=>{
   }catch(e){say(e.rest?e.message:explain(e))}
   busy=false;look(0);showPP();showButtons();
 };
-$('pp').onclick=async()=>{try{if(cur&&ended===cur.uri){await api('PUT','/me/player/seek?position_ms=0');ended=null}await api('PUT','/me/player/'+(play&&play.is_playing?'pause':'play'));await sleep(300);poll()}catch(e){say(explain(e))}};
+$('pp').onclick=async()=>{try{if(cur&&ended===cur.uri){await replay(cur);return}await api('PUT','/me/player/'+(play&&play.is_playing?'pause':'play'));await sleep(300);poll()}catch(e){say(explain(e))}};
 /* songs picked in Filter are ordered here; anything else uses Spotify's own shuffle */
 /* off, then on, then smart (new songs mixed in), then off again */
 const shuffleOn=()=>sess?sess.shuffled:!!(play&&play.shuffle_state);
@@ -662,7 +680,7 @@ async function chooseLists(){
   const off=new Set(LS.get('protect',[]));
   for(const [id,l] of Object.entries(idx.lists)){const c=document.createElement('input');c.type='checkbox';c.checked=!off.has(id);c.onchange=()=>c.checked?off.delete(id):off.add(id);line(l.name,l.songs.length+' songs',c,true)}
   const opt=(k,a,b)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,true);line(a,b,c,true);return c};
-  const w=opt('wait','Wait for me after each song','While you’re using this page, Spotify pauses at the end of each song until you’ve said what to do with it'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
+  const w=opt('wait','Wait for me after each song','Songs you start here pause at the end until you’ve said what to do with them. Songs you start in Spotify itself play on as normal'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
   const tw=opt('two','Keep Sorted and Unsorted playlists',LS.get('bak')&&two()?`Songs in Sorted: ${synced.size}. In Unsorted: ${un.map.size}. Songs move over as you sort them.${bakErr?' The latest changes aren’t saved yet.':''}`:'Two private playlists in your Spotify. Songs move over as you sort them.');
   $('dB').append(btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
 }
@@ -845,7 +863,9 @@ function startIndex(){
   full.catch(e=>{if(!LS.get('tok'))return;held429=e.rest?e:null;note(e.rest?(idx&&idx.done?'':e.message):'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
 }
 function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(logT)saveLog();if(boxT)flushBox();if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
-  let near=0;const watch=()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1800)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}};setInterval(watch,250);}
+  let near=0;const watch=()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1800)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}};setInterval(watch,250);
+  /* browsers slow the clock of a page that's behind others, but not a worker's */
+  try{const k=new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),500)'],{type:'text/javascript'})));k.onmessage=()=>{if(document.hidden)watch()}}catch{}}
 (async()=>{
   const q=new URLSearchParams(location.search);
   if(q.has('code')||q.has('error')){
