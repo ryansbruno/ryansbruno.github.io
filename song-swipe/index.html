@@ -535,18 +535,29 @@ let skippedFor=null,cur=null,play=null,stamp=0,drag=null,busy=false,kept=null;
 function toSong(t){const a=t.artists||[];return{id:t.id,uri:t.uri,uris:[...new Set([t.uri,t.linked_from&&t.linked_from.uri].filter(Boolean))],title:t.name,artist:a[0]?a[0].name:'',artists:a.map(x=>x.name).join(', '),key:songKey(t.name,a[0]?a[0].name:''),album:t.album&&t.album.name||'',year:+String(t.album&&t.album.release_date||'').slice(0,4)||0,all:a.map(x=>x.name),img:t.album&&t.album.images&&t.album.images[0]?t.album.images[0].url:'',ms:t.duration_ms,url:t.external_urls&&t.external_urls.spotify,type:t.type}}
 /* Spotify sometimes plays a stand-in under a slightly different title ("X (Interlude)" for "X - Interlude", "X - Single Version" for "X"). Match it to the song you have. Live, demo and remix versions stay separate songs */
 const soft=(t,a)=>String(t).replace(REM,'').toLowerCase().replace(/[(\[]\s*(feat|ft|with)\b[^)\]]*[)\]]/g,'').replace(/\b(single|album|lp|original|explicit|mono|stereo)( (version|mix|edit))\b/g,'').normalize('NFKD').replace(/[^\p{L}\p{N}]/gu,'')+'|'+String(a||'').toLowerCase();
-function asked(n){
-  if(n.type!=='track'||place(n)>=0)return n;const q=soft(n.title,n.artist),pick=rows=>{const m=new Map();for(const r of rows)if(soft(r[2],r[3][0])===q&&!m.has(r[1]))m.set(r[1],r);return m.size===1?[...m.values()][0]:null};
-  const f=(sess&&pick(sess.batch))||(idx&&idx.done&&isNew(n)&&pick(allRows().flat()));
-  if(f){n.key=f[1];n.uris=[...new Set([...n.uris,f[0]])]}return n;
+const words=t=>new Set(String(t).toLowerCase().normalize('NFKD').split(/[^\p{L}\p{N}]+/u).filter(Boolean)),alike=(a,b)=>{const x=words(a),y=words(b);let n=0;for(const w of x)if(y.has(w))n++;return n/(x.size+y.size-n||1)};
+let lastAt=-1;/* where in the list the last recognised song was */
+/* ctx: what Spotify says it is playing from. It is empty for a list sent from here, so then the song has to be one of those sent, whatever Spotify calls it */
+function asked(n,p){
+  const ctx=p&&p.context,fits=p&&sess&&p.progress_ms<Date.now()-sess.since+1500;/* started after this list did */
+  if(n.type!=='track')return n;let i=place(n);if(i>=0){lastAt=i;return n}
+  const known=LS.get('alias',{})[n.uri];if(known&&(!sess||sess.batch.some(r=>r[1]===known[1])||!isNew({...n,key:known[1]})))return take(n,known);
+  const q=soft(n.title,n.artist),pick=rows=>{const m=new Map();for(const r of rows)if(soft(r[2],r[3][0])===q&&!m.has(r[1]))m.set(r[1],r);return m.size===1?[...m.values()][0]:null};
+  let f=(sess&&pick(sess.batch))||(idx&&idx.done&&isNew(n)&&pick(allRows().flat()));
+  if(!f&&sess&&!ctx&&idx&&idx.done&&isNew(n)&&fits){
+    const who=new Set(n.all.map(x=>x.toLowerCase())),near=sess.batch.map((r,k)=>({r,k,s:alike(r[2],n.title)})).filter(x=>x.r[3].some(a=>who.has(a.toLowerCase())));
+    const best=near.filter(x=>x.s>=.4).sort((a,b)=>b.s-a.s||Math.abs(a.k-lastAt-1)-Math.abs(b.k-lastAt-1))[0]||near.find(x=>x.k===lastAt+1);f=best&&best.r;
+  }
+  if(!f)return n;const A=LS.get('alias',{});A[n.uri]=[f[0],f[1]];LS.set('alias',A);return take(n,f);
 }
+function take(n,r){n.key=r[1];n.uris=[...new Set([...n.uris,r[0]])];const i=place(n);if(i>=0)lastAt=i;return n}
 async function getState(){const p=await api('GET','/me/player');return p&&p.item?p:null}
 let lastPoll=0;const PACE=LS.get('pace',12000);
 /* a check every 12 seconds while a song plays, every 30 or so when paused or in the background; the end of a song and your own taps are checked right away */
 const tick=()=>{if((document.hidden||!play||!play.is_playing)&&Date.now()-lastPoll<PACE*2.8)return;poll()};
 async function poll(){
   if(!LS.get('tok')||rest('read /me/player')>45e3)return;lastPoll=Date.now();
-  try{const p=await getState();if(drag||busy)return;const n=p?asked(toSong(p.item)):null;
+  try{const p=await getState();if(drag||busy)return;const n=p?asked(toSong(p.item),p):null;
     /* Spotify forgets what it was playing after a long pause: keep the card, it still needs an answer */
     if(!p&&cur&&ended===cur.uri)return;
     if(slipped(p,n)){await stopHere(cur,p);return}
@@ -605,7 +616,7 @@ async function advance(s){
   if(!p&&sess&&place(s)>=0){const old=sess.rest;sess.rest=[...sess.batch.slice(place(s)+1),...old];const S=sess;let ok=false;try{ok=await nextBatch()}finally{if(!ok)S.rest=old}if(!ok){const e=Error();e.status=404;throw e}}
   else if(!p)throw Object.assign(Error(),{status:404});
   if(p&&p.item&&p.item.uri===s.uri){if(atEnd(s)){if(!await nextBatch())await api('PUT','/me/player/pause')}else await api('POST','/me/player/next')}
-  for(let i=0;i<6;i++){await sleep(500);const n=await getState();if(!n||n.item.uri!==s.uri){if(n&&!n.is_playing&&(ended===s.uri||p&&p.is_playing)&&i<5){await api('PUT','/me/player/play').catch(()=>{});n.is_playing=true}play=n;stamp=Date.now();draw(n?toSong(n.item):null);return}}
+  for(let i=0;i<6;i++){await sleep(500);const n=await getState();if(!n||n.item.uri!==s.uri){if(n&&!n.is_playing&&(ended===s.uri||p&&p.is_playing)&&i<5){await api('PUT','/me/player/play').catch(()=>{});n.is_playing=true}play=n;stamp=Date.now();draw(n?asked(toSong(n.item),n):null);return}}
 }
 async function act(kind){
   if(!cur||busy)return;const s=cur,fresh=isNew(s);
@@ -652,7 +663,7 @@ $('back').onclick=async()=>{
   try{
     if(at>3000)await start();
     else{let went=true;try{await api('POST','/me/player/previous')}catch(e){if(e.rest||e.status!==403)throw e;went=false;await start()}
-      if(went)for(let i=0;i<4;i++){await sleep(500);const n=await getState();if(n&&n.item.uri!==s.uri){play=n;stamp=Date.now();draw(asked(toSong(n.item)));break}}}
+      if(went)for(let i=0;i<4;i++){await sleep(500);const n=await getState();if(n&&n.item.uri!==s.uri){play=n;stamp=Date.now();draw(asked(toSong(n.item),n));break}}}
   }catch(e){say(e.rest?e.message:explain(e))}
   busy=false;look(0);showPP();showButtons();
 };
@@ -813,7 +824,7 @@ async function nextBatch(now,at){
   const q=[...(now?[now]:[]),...mixed];
   await api('PUT','/me/player/shuffle?state=false&device_id='+encodeURIComponent(d.id)).catch(()=>{});
   await api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:q.map(r=>r[0]),...(now&&at>0?{position_ms:Math.floor(at)}:{})});
-  s.batch=q;s.rest=s.rest.slice(take);
+  s.batch=q;lastAt=-1;s.rest=s.rest.slice(take);
   s.since=Date.now();s.fixed=0;keepSess();note(s.name);setTimeout(poll,900);return true;
 }
 /* ---------- song list: scroll everything that matches the filter, tap one to play it ---------- */
