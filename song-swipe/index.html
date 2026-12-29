@@ -416,18 +416,19 @@ function keepIt(s,word){
 }
 
 /* ---------- a song waits for your answer ---------- */
-/* Spotify repeats the song until you choose, so it can't move on even while this page is asleep; when the page is awake it pauses at the end instead */
-const waiting=()=>LS.get('wait',true);let ended=null,tries=0;
-async function repeat(on){await api('PUT','/me/player/repeat?state='+(on?'track':'off'));LS.set('held',on);if(play)play.repeat_state=on?'track':'off'}
-async function hold(p,s){
-  if(!p||!s||s.type!=='track'||busy)return;const want=waiting()&&kept!==s.uri,on=p.repeat_state==='track';
-  if(want&&on)LS.set('held',true);if(want===on||(!want&&!LS.get('held'))||tries>3)return;try{await repeat(want);tries=0}catch{tries++}
+/* the page pauses Spotify as a song ends. It never uses Spotify's repeat; an earlier version did, so that is switched off once if it was left on */
+/* only while you're really using this page: it's on screen, and either it chose the songs or you've touched it in the last 10 minutes. Otherwise Spotify plays on as normal */
+let touched=0;for(const e of ['pointerdown','keydown'])addEventListener(e,()=>{touched=Date.now()},true);
+const waiting=()=>LS.get('wait',true)&&!document.hidden&&!!((sess&&cur&&place(cur)>=0)||Date.now()-touched<6e5);let ended=null,tries=0;
+async function hold(p){
+  if(!p||busy||tries>3||!p.repeat_state)return;
+  if(p.repeat_state!=='track'||(LS.get('unrep')&&!LS.get('held'))){LS.set('unrep',true);LS.del('held');return}
+  try{await api('PUT','/me/player/repeat?state=off');p.repeat_state='off';LS.set('unrep',true);LS.del('held')}catch{tries++}
 }
 async function endPause(s){
   ended=s.uri;try{const p=await getState();if(!p||p.item.uri!==s.uri||!p.is_playing||kept===s.uri||busy||(p.progress_ms>6000&&p.progress_ms<s.ms-6000)){ended=null;return}
     await api('PUT','/me/player/pause');if(play)play.is_playing=false;$('pp').textContent='Play again';look(0)}catch{ended=null}
 }
-addEventListener('pagehide',()=>{const t=LS.get('tok');if(LS.get('held')&&t){LS.set('held',false);fetch(API+'/me/player/repeat?state=off',{method:'PUT',keepalive:true,headers:{Authorization:'Bearer '+t.a}}).catch(()=>{})}});
 
 /* suggestions: songs you don't have, by artists in the songs you chose */
 async function suggest(rows,want){
@@ -555,7 +556,6 @@ async function advance(s){
   const p=await getState();
   if(!p&&sess&&place(s)>=0){const old=sess.rest;sess.rest=[...sess.batch.slice(place(s)+1),...old];const S=sess;let ok=false;try{ok=await nextBatch()}finally{if(!ok)S.rest=old}if(!ok){const e=Error();e.status=404;throw e}}
   else if(!p)throw Object.assign(Error(),{status:404});
-  if(p&&p.repeat_state==='track'&&LS.get('held'))await repeat(false).catch(()=>{});
   if(p&&p.item&&p.item.uri===s.uri){if(atEnd(s)){if(!await nextBatch())await api('PUT','/me/player/pause')}else await api('POST','/me/player/next')}
   for(let i=0;i<6;i++){await sleep(500);const n=await getState();if(!n||n.item.uri!==s.uri){if(n&&!n.is_playing&&(ended===s.uri||p&&p.is_playing)&&i<5){await api('PUT','/me/player/play').catch(()=>{});n.is_playing=true}play=n;stamp=Date.now();draw(n?toSong(n.item):null);return}}
 }
@@ -563,14 +563,14 @@ async function act(kind){
   if(!cur||busy)return;const s=cur,fresh=isNew(s);
   if(fresh&&kind==='keep'){
     busy=true;const t=addTarget();
-    try{await putIn(t,s,true);mark(s.key,true);kept=s.uri;if(LS.get('held'))repeat(false).catch(()=>{});say(`Added “${s.title}” to ${t.name}.`,null,async()=>{kept=null;try{await putIn(t,s,false);mark(s.key,false);say(`Took “${s.title}” back out of ${t.name}.`)}catch(e){say(explain(e))}showButtons()})}catch(e){say(explain(e))}
+    try{await putIn(t,s,true);mark(s.key,true);kept=s.uri;say(`Added “${s.title}” to ${t.name}.`,null,async()=>{kept=null;try{await putIn(t,s,false);mark(s.key,false);say(`Took “${s.title}” back out of ${t.name}.`)}catch(e){say(explain(e))}showButtons()})}catch(e){say(explain(e))}
     if(kept===s.uri&&ended===s.uri)try{await advance(s)}catch(e){say(explain(e))}
     busy=false;look(0);showButtons();return;
   }
   if(fresh&&kind==='cut'){await blockedReady;blocked.set(s.key,[s.title,s.artist]);saveBlocked()}
   if(kind==='keep'){
     kept=s.uri;look(0);keepIt(s,'Kept');
-    try{if(ended===s.uri){busy=true;await advance(s);busy=false;look(0);poll();return}if(LS.get('held'))await repeat(false);if(play&&!play.is_playing){await api('PUT','/me/player/play');poll()}}catch(e){busy=false;say(explain(e))}
+    try{if(ended===s.uri){busy=true;await advance(s);busy=false;look(0);poll();return}if(play&&!play.is_playing){await api('PUT','/me/player/play');poll()}}catch(e){busy=false;say(explain(e))}
     return;
   }
   if(kind==='cut'&&!fresh){
@@ -642,7 +642,7 @@ async function chooseLists(){
   const off=new Set(LS.get('protect',[]));
   for(const [id,l] of Object.entries(idx.lists)){const c=document.createElement('input');c.type='checkbox';c.checked=!off.has(id);c.onchange=()=>c.checked?off.delete(id):off.add(id);line(l.name,l.songs.length+' songs',c,true)}
   const opt=(k,a,b)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,true);line(a,b,c,true);return c};
-  const w=opt('wait','Wait for me after each song','The next song starts only when you’ve said what to do with this one'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
+  const w=opt('wait','Wait for me after each song','While you’re using this page, Spotify pauses at the end of each song until you’ve said what to do with it'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
   const tw=opt('two','Keep Sorted and Unsorted playlists',LS.get('bak')&&two()?`Songs in Sorted: ${synced.size}. In Unsorted: ${un.map.size}. Songs move over as you sort them.${bakErr?' The latest changes aren’t saved yet.':''}`:'Two private playlists in your Spotify. Songs move over as you sort them.');
   $('dB').append(btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
 }
@@ -820,7 +820,7 @@ function startIndex(){
   full.catch(e=>{if(!LS.get('tok'))return;held429=e.rest?e:null;note(e.rest?(idx&&idx.done?'':e.message):'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
 }
 function startApp(){$('setup').hidden=true;$('app').hidden=false;draw(null);startIndex();dbGet('sess').catch(()=>null).then(v=>{if(v&&v.batch&&v.order instanceof Map&&!sess){sess=v;sess.since=Date.now();sess.away=0;sess.fixed=0;note('')}poll();setInterval(tick,PACE)});document.addEventListener('visibilitychange',()=>{if(document.hidden){if(logT)saveLog();if(boxT)flushBox();if(pushT){clearTimeout(pushT);pushT=null;push().catch(()=>{})}}else{poll();freshen();if(idx&&idx.done&&LS.get('queue',[]).length)drain();if(idx&&idx.done&&LS.get('filing',[]).length)drainKeep()}});
-  let near=0;setInterval(()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1500)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}},250)}
+  let near=0;const watch=()=>{if(!cur||!play)return;const ms=play.progress_ms+(play.is_playing?Date.now()-stamp:0);if(!sliding)showTime(Math.min(ms,cur.ms));if(waiting()&&play.is_playing&&cur.type==='track'&&kept!==cur.uri&&ended!==cur.uri&&!busy&&!sliding&&ms>cur.ms-1800)endPause(cur);if(ms>cur.ms+300&&Date.now()-near>1500){near=Date.now();poll()}};setInterval(watch,250);}
 (async()=>{
   const q=new URLSearchParams(location.search);
   if(q.has('code')||q.has('error')){
