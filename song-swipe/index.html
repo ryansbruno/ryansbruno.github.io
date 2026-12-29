@@ -31,7 +31,7 @@ a{color:var(--ink)}
 .top button{padding:6px 12px;font-size:14px;flex:1}
 .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
 .card{width:100%;max-width:min(100%,calc(100dvh - 545px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
-.card.new{border-color:var(--skip)}.card.keep{border-color:var(--keep)}.card.cut{border-color:var(--cut)}
+.card.new{border-color:var(--skip)}.card.done .verdict{color:var(--keep)}.card.keep{border-color:var(--keep)}.card.cut{border-color:var(--cut)}
 .card.back{transition:transform .2s}
 .verdict{height:24px;font-weight:600;text-align:center;font-size:15px;margin-bottom:8px;color:var(--dim)}
 .card.keep .verdict{color:var(--keep)}.card.cut .verdict{color:var(--cut)}
@@ -316,7 +316,7 @@ const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries
 
 /* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
 let sorted=new Set();const sortedReady=dbGet('sorted').then(a=>{if(Array.isArray(a))sorted=new Set([...a.map(rekey),...sorted])});
-async function mark(key,on){await sortedReady;if(sorted.has(key)!==!!on)record(on?'Sorted':'Unsorted',on?'Sorted':'Unsorted',named(r=>r[1]===key)||[...key.split('|').slice(0,2),'']);if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);await dbSet('sorted',[...sorted]);pushSoon();status()}
+async function mark(key,on){await sortedReady;if(sorted.has(key)!==!!on)record(on?'Sorted':'Unsorted',on?'Sorted':'Unsorted',named(r=>r[1]===key)||[...key.split('|').slice(0,2),'']);if(on)sorted.add(key);else sorted.delete(key);if(cur&&cur.key===key)uriOf.set(key,cur.uri);if(cur&&cur.key===key&&!drag)look(0);await dbSet('sorted',[...sorted]);pushSoon();status()}
 
 /* ---------- two private playlists, Sorted and Unsorted: sorting a song moves it from one to the other, and every device reads them ---------- */
 let listed=false;const BAK='Sorted',UNS='Unsorted',OLD='Song Swipe: sorted songs',bakSeen=new Map(),unSeen=new Map(),uriOf=new Map(),two=()=>LS.get('two',true);
@@ -443,7 +443,7 @@ function keepIt(s,word){
 /* the page pauses Spotify as a song ends. It never uses Spotify's repeat; an earlier version did, so that is switched off once if it was left on */
 /* songs you started from Song Swipe wait even if this page is behind another window. Songs started in Spotify itself wait only while this page is on screen and was touched in the last 10 minutes */
 let touched=0;for(const e of ['pointerdown','keydown'])addEventListener(e,()=>{touched=Date.now()},true);
-const waiting=()=>LS.get('wait',true)&&!!((sess&&cur&&place(cur)>=0)||(!document.hidden&&Date.now()-touched<6e5));let ended=null,tries=0;
+const waiting=()=>LS.get('wait',true)&&!(sess&&sess.no&&cur&&sorted.has(cur.key))&&!!((sess&&cur&&place(cur)>=0)||(!document.hidden&&Date.now()-touched<6e5));let ended=null,tries=0;
 async function hold(p){
   if(!p||busy||tries>3||!p.repeat_state)return;
   if(p.repeat_state!=='track'||(LS.get('unrep')&&!LS.get('held'))){LS.set('unrep',true);LS.del('held');return}
@@ -608,10 +608,15 @@ function look(dx){
   const c=$('card'),lim=limit();c.style.transform=dx?`translateX(${dx}px) rotate(${dx/30}deg)`:'';
   const k=dx>=lim||(!dx&&kept===(cur&&cur.uri)&&kept),x=dx<=-lim;
   c.classList.toggle('keep',!!k);c.classList.toggle('cut',x);
-  const f=isNew(cur);$('verdict').textContent=x?(f?'Let go to block':'Let go to remove'):k?(dx?(f?'Let go to add':'Let go to finish the song'):'Finishing this song'):dx<-12?(f?'Keep going to block':'Keep going to remove'):dx>12?(f?'Keep going to add':'Keep going to finish'):cur&&ended===cur.uri?'Song’s over. What next?':f?'New song · tap for not now':'Tap to skip';
+  const f=isNew(cur),done=!!cur&&sorted.has(cur.key);c.classList.toggle('done',done&&!dx);$('verdict').textContent=x?(f?'Let go to block':'Let go to remove'):k?(dx?(f?'Let go to add':'Let go to finish the song'):done?'✓ Sorted. Finishing this song':'Finishing this song'):dx<-12?(f?'Keep going to block':'Keep going to remove'):dx>12?(f?'Keep going to add':'Keep going to finish'):cur&&ended===cur.uri?(done?'✓ Already sorted. Song’s over':'Song’s over. What next?'):done?'✓ Already sorted':f?'New song · tap for not now':'Tap to skip';
 }
 const limit=()=>Math.min(130,Math.max(85,$('card').offsetWidth*.32));
 async function advance(s){
+  /* going forward again after going back: jump straight to the next song you haven't dealt with */
+  if(sess&&sess.no){const S=sess,at=place(s),out=r=>S.gone.has(r[1])||sorted.has(r[1]),after=S.batch.slice(at+1);
+    if(at>=0&&after.length&&out(after[0])){const old=S.rest;S.rest=[...after,...S.rest].filter(r=>!out(r));let ok=false;try{ok=await nextBatch()}finally{if(!ok&&sess===S)S.rest=old}
+      if(ok)for(let i=0;i<6;i++){await sleep(500);const n=await getState();if(n&&n.item.uri!==s.uri){play=n;stamp=Date.now();draw(asked(toSong(n.item),n));break}}
+      else if(!sess)await api('PUT','/me/player/pause').catch(()=>{});return}}
   /* only skip if the song on the card is still the one playing */
   const p=await getState();
   if(!p&&sess&&place(s)>=0){const old=sess.rest;sess.rest=[...sess.batch.slice(place(s)+1),...old];const S=sess;let ok=false;try{ok=await nextBatch()}finally{if(!ok)S.rest=old}if(!ok){const e=Error();e.status=404;throw e}}
