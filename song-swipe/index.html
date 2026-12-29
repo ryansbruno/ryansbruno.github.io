@@ -455,7 +455,7 @@ async function removeSong(s){
   if(had.length){change('liked',false,[...new Set(had.map(r=>r[0]))]);idx.liked.songs=idx.liked.songs.filter(r=>!hit(r));rec.liked=had}
   if(sorted.has(s.key)&&!failed.length){rec.key=s.key;sorted.delete(s.key);await dbSet('sorted',[...sorted])}
   await saveIdx();showButtons();
-  if(rec.lists.length||rec.liked.length)LS.set('hist',[rec,...LS.get('hist',[])].slice(0,1000));
+  if(rec.lists.length||rec.liked.length){const h=[rec,...LS.get('hist',[])];if(h.length>1000)LS.set('cutBase',LS.get('cutBase',0)+h.length-1000);LS.set('hist',h.slice(0,1000))}
   return {rec,failed};
 }
 async function restore(at){
@@ -485,7 +485,7 @@ async function drain(){
       const {rec,failed}=await removeSong(s);
       LS.set('queue',LS.get('queue',[]).slice(1));
       const n=rec.lists.length,where=[n?`${n} playlist${n>1?'s':''}`:'',rec.liked.length?'Liked Songs':''].filter(Boolean).join(' and ');
-      say((where?`Removed “${s.title}” from ${where}.`:failed.length?'':`“${s.title}” wasn’t in your playlists or Liked Songs.`)+(failed.length?` Couldn’t remove it from ${failed.join(', ')}.`:''),where?rec.at:null);
+      say((where?`Removed “${s.title}” from ${where}. That counts as sorted.`:failed.length?'':`“${s.title}” wasn’t in your playlists or Liked Songs.`)+(failed.length?` Couldn’t remove it from ${failed.join(', ')}.`:''),where?rec.at:null);
     }
   }catch(e){say(`Couldn’t finish removing: ${e.message}. I’ll try again when you reopen this page.`)}
   draining=false;
@@ -690,7 +690,7 @@ async function choosePlay(){
   }
   paint.forEach(x=>x());
   add('loose','Songs that are also in your other playlists',sel([['','Leave them out'],['yes','Include them']]),true);
-  add('sorted','Sorted or not',sel([['','Both'],['no','Not sorted yet'],['yes','Already sorted']]),true);
+  add('sorted','Sorted or not',sel([['','Both'],['no','Not sorted yet'],['yes','Sorted and kept']]),true);
   add('artist','Artist',inp('Any artist'),true);add('album','Album',inp('Any album'),true);add('title','Song title contains',inp('Any title'),true);
   add('from','Released from',inp('Year','numeric'));add('to','Released up to',inp('Year','numeric'));
   add('added','Date added',sel([['','Any time'],['n30','Last 30 days'],['n90','Last 3 months'],['o90','Over 3 months ago'],['o180','Over 6 months ago'],['o365','Over a year ago']]));
@@ -801,10 +801,15 @@ function say(m,at,fn){$('msg').textContent=m;undoAt=at||null;undoFn=fn||null;$('
 $('undo').onclick=()=>{if(undoFn){undoFn();return}const r=LS.get('hist',[]).find(x=>x.at===undoAt);if(r){$('undo').hidden=true;doRestore(r.at,r.title)}};
 let noteT=null,noteM='';function note(m){noteM=m;status();clearTimeout(noteT);if(/^Spotify asked for a short/.test(m))noteT=setTimeout(()=>note(''),Math.max(rest('all'),0)+1500)}
 /* the line at the top: how far along you are, unless there is something more urgent to say */
+/* a removed song is a decision too, so it counts as sorted. cutBase = removals from before the history kept more than 100 */
+function removedCount(){
+  if(LS.get('cutBase')===null||LS.get('cutBase')===undefined)LS.set('cutBase',LS.get('hist',[]).length>=100?53:0);
+  const have=new Set(allRows().flatMap(L=>L.map(r=>r[1])));return LS.get('cutBase',0)+new Set(LS.get('hist',[]).map(h=>songKey(h.title,h.artist)).filter(k=>!have.has(k)&&!sorted.has(k))).size}
 function status(){
   let t=noteM;if(!t&&idx&&idx.done){
     const left=new Set(allRows().flatMap(L=>L.map(r=>r[1])).filter(k=>k&&!sorted.has(k))).size,num=x=>x.toLocaleString();
-    t=`${num(sorted.size)} sorted, ${num(left)} left. Liked Songs has ${num(new Set(idx.liked.songs.map(r=>r[0])).size)}.`;
+    const out=removedCount(),done=sorted.size+out;
+    t=`${num(done)} sorted${out?` (${num(sorted.size)} kept, ${num(out)} removed)`:''}, ${num(left)} left. Liked Songs has ${num(new Set(idx.liked.songs.map(r=>r[0])).size)}.`;
     const w=unsent(),lim=boxErr&&boxErr.rest&&w?boxErr:held429;if(lim&&lim.until>Date.now())t+=` Spotify is limiting this app until about ${clockAt(lim.until+59e3)}. Keep going: ${w?`${w} change${w>1?'s are':' is'} saved here and will be sent then.`:'your changes are saved here and sent later.'}`;
   }$('status').textContent=t}
 
