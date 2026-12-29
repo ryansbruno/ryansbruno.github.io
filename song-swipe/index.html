@@ -28,7 +28,7 @@ a{color:var(--ink)}
 #status{color:var(--dim);font-size:13px;line-height:1.35;text-align:center;overflow-wrap:anywhere}#status:empty{display:none}
 .top button{padding:6px 12px;font-size:14px;flex:1}
 .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
-.card{width:100%;max-width:min(100%,calc(100dvh - 513px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.card{width:100%;max-width:min(100%,calc(100dvh - 545px));min-width:180px;background:var(--panel);border:2px solid var(--line);border-radius:20px;padding:14px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .card.new{border-color:var(--skip)}.card.keep{border-color:var(--keep)}.card.cut{border-color:var(--cut)}
 .card.back{transition:transform .2s}
 .verdict{height:24px;font-weight:600;text-align:center;font-size:15px;margin-bottom:8px;color:var(--dim)}
@@ -43,6 +43,7 @@ a{color:var(--ink)}
 #prog::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-6.5px;border-radius:50%;background:var(--ink);border:0}
 #prog::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--ink);border:0}
 .where.next{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.where{font-size:13px;color:var(--dim);text-align:center;line-height:1.35;min-height:18px}
+.trans{display:flex;justify-content:center;align-items:center;gap:22px}.trans button{width:44px;height:44px;min-height:0;padding:0;border-radius:50%;display:grid;place-items:center}.trans #pp{width:54px;height:54px}.trans svg{width:20px;height:20px;fill:currentColor}.trans #pp svg{width:24px;height:24px}
 .acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .acts button{padding:10px 4px;font-weight:600;font-size:15px}
 #cut{color:var(--cut)}#keep{color:var(--keep)}#skip{color:var(--skip)}#shuf[aria-pressed=true]{border-color:var(--keep);color:var(--keep)}
@@ -65,7 +66,9 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
 .item span{flex:1;min-width:0;overflow-wrap:anywhere}.item small{display:block;color:var(--dim)}
 .item input{width:22px;height:22px;accent-color:var(--keep)}.item button{padding:6px 12px}
 .tall[open]{height:88dvh;max-height:88dvh;display:flex;flex-direction:column}.tall .list{flex:1;max-height:none;overscroll-behavior:contain}.tall input{width:100%;min-height:44px;margin-bottom:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px;font-size:16px;color:var(--ink)}.song{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px;overflow-wrap:anywhere}.song small{display:block;color:var(--dim);font-size:13px}.song.on{color:var(--keep)}
-@media(max-height:720px){#link{display:none}.card{min-width:150px;max-width:min(100%,calc(100dvh - 475px))}}
+@media(max-width:480px){.row{gap:6px}.row button{font-size:13px;padding:9px 10px;white-space:nowrap}}
+@media(max-height:860px){#link{display:none}}
+@media(max-height:720px){.trans button{width:38px;height:38px}.trans #pp{width:44px;height:44px}.card{min-width:140px;max-width:min(100%,calc(100dvh - 520px))}}
 @media(prefers-reduced-motion:reduce){.card.back{transition:none}}
 </style>
 </head>
@@ -98,10 +101,11 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
     </div>
   </div>
   <div class="seek"><span id="t0">0:00</span><input id="prog" type="range" min="0" max="1" value="0" step="1000" aria-label="Position in the song" disabled><span id="t1">0:00</span></div>
+  <div class="trans"><button id="back" aria-label="Back" title="Back: start of this song, or the song before"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button><button id="pp" aria-label="Play" title="Play or pause (space bar)"></button><button id="fwd" aria-label="Next" title="Next song, without sorting this one"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button></div>
   <div class="acts"><button id="cut">← Remove</button><button id="skip">Skip</button><button id="keep">Finish →</button></div>
   <div class="where" id="where"></div>
   <div class="where next" id="next"></div>
-  <div class="row"><button id="pp">Pause</button><button id="shuf" aria-pressed="false">Shuffle: off</button><button id="add">Add to…</button><button id="here" hidden>Play in this browser</button><a id="link" target="_blank" rel="noopener" hidden>Open in Spotify</a></div>
+  <div class="row"><button id="shuf" aria-pressed="false">Shuffle: off</button><button id="add">Add to…</button><button id="here" hidden>Play in this browser</button><a id="link" target="_blank" rel="noopener" hidden>Open in Spotify</a></div>
   <div class="toast"><span id="msg" role="status"></span><button id="undo" hidden>Undo</button></div>
 </main>
 <dialog id="dlg"><h2 id="dT"></h2><p id="dP"></p><div class="list" id="dL"></div><div class="row" id="dB"></div></dialog>
@@ -427,7 +431,7 @@ async function hold(p){
 }
 async function endPause(s){
   ended=s.uri;try{const p=await getState();if(!p||p.item.uri!==s.uri||!p.is_playing||kept===s.uri||busy||(p.progress_ms>6000&&p.progress_ms<s.ms-6000)){ended=null;return}
-    await api('PUT','/me/player/pause');if(play)play.is_playing=false;$('pp').textContent='Play again';look(0)}catch{ended=null}
+    await api('PUT','/me/player/pause');if(play)play.is_playing=false;showPP();look(0)}catch{ended=null}
 }
 
 /* suggestions: songs you don't have, by artists in the songs you chose */
@@ -516,10 +520,10 @@ async function poll(){
 function draw(s){
   const changed=(s&&s.uri)!==(cur&&cur.uri);cur=s;
   $('empty').hidden=!!s;$('card').hidden=!s;
-  for(const b of ['cut','skip','keep','pp','add','shuf','prog'])$(b).disabled=!s;
+  for(const b of ['cut','skip','keep','back','fwd','pp','add','shuf','prog'])$(b).disabled=!s;
   if(s){
     if(changed){kept=null;ended=null;tries=0;$('title').textContent=s.title;$('artist').textContent=s.artists;if(s.img)$('art').src=s.img;else $('art').removeAttribute('src');$('art').alt='Cover art for '+s.title;look(0)}
-    $('pp').textContent=play&&play.is_playing?'Pause':ended===s.uri?'Play again':'Resume';showShuffle();
+    showPP();showShuffle();
   }
   showButtons();
   $('link').hidden=!(s&&s.url);if(s&&s.url)$('link').href=s.url;
@@ -550,7 +554,7 @@ function look(dx){
   c.classList.toggle('keep',!!k);c.classList.toggle('cut',x);
   const f=isNew(cur);$('verdict').textContent=x?(f?'Let go to block':'Let go to remove'):k?(dx?(f?'Let go to add':'Let go to finish the song'):'Finishing this song'):dx<-12?(f?'Keep going to block':'Keep going to remove'):dx>12?(f?'Keep going to add':'Keep going to finish'):cur&&ended===cur.uri?'Song’s over. What next?':f?'New song · tap for not now':'Tap to skip';
 }
-const limit=()=>Math.min(130,$('card').offsetWidth*.32);
+const limit=()=>Math.min(130,Math.max(85,$('card').offsetWidth*.32));
 async function advance(s){
   /* only skip if the song on the card is still the one playing */
   const p=await getState();
@@ -591,7 +595,23 @@ card.addEventListener('pointermove',e=>{if(!drag)return;drag.dx=e.clientX-drag.x
 card.addEventListener('pointerup',()=>{if(!drag)return;const d=drag,l=limit();drag=null;card.classList.add('back');look(0);if(d.dx<=-l)act('cut');else if(d.dx>=l)act('keep');else if(d.far<10)act('skip')});
 card.addEventListener('pointercancel',()=>{drag=null;card.classList.add('back');look(0)});
 for(const k of ['cut','skip','keep'])$(k).onclick=()=>act(k);
-addEventListener('keydown',e=>{if(e.target.id==='prog'||$('app').hidden||$('dlg').open||e.repeat||e.metaKey||e.ctrlKey||e.altKey)return;const k={ArrowLeft:'cut',ArrowRight:'keep',ArrowUp:'skip',ArrowDown:'skip'}[e.key];if(e.key==='a'&&cur){e.preventDefault();chooseAdd();return}if(k){e.preventDefault();act(k)}});
+addEventListener('keydown',e=>{if(e.target.id==='prog'||$('app').hidden||$('dlg').open||e.repeat||e.metaKey||e.ctrlKey||e.altKey)return;if(e.key===' '&&cur&&!/^(BUTTON|A|INPUT|SELECT)$/.test(e.target.tagName)){e.preventDefault();$('pp').click();return}const k={ArrowLeft:'cut',ArrowRight:'keep',ArrowUp:'skip',ArrowDown:'skip'}[e.key];if(e.key==='a'&&cur){e.preventDefault();chooseAdd();return}if(k){e.preventDefault();act(k)}});
+const ICON={Pause:'M6 5h4v14H6zM14 5h4v14h-4z',Play:'M7 4.5v15l12-7.5z'};
+function showPP(){const t=play&&play.is_playing?'Pause':cur&&ended===cur.uri?'Play again':'Play',b=$('pp');if(b.dataset.t===t)return;b.dataset.t=t;b.setAttribute('aria-label',t);b.innerHTML=`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[t]||ICON.Play}"/></svg>`}
+showPP();
+/* forward moves on without a decision, so the song stays unsorted */
+$('fwd').onclick=async()=>{if(!cur||busy)return;const s=cur;busy=true;look(0);try{await advance(s);if(!sorted.has(s.key)&&!isNew(s))say(`Went past “${s.title}”. It’s still unsorted.`)}catch(e){say(e.rest?e.message:explain(e))}busy=false;look(0);showButtons();poll()};
+/* back works like in Spotify: the start of this song, or the one before if you're in the first 3 seconds */
+$('back').onclick=async()=>{
+  if(!cur||busy)return;const s=cur,at=play?play.progress_ms+(play.is_playing?Date.now()-stamp:0):0;busy=true;
+  const start=async()=>{await api('PUT','/me/player/seek?position_ms=0');if(play){play.progress_ms=0;stamp=Date.now()}if(ended===s.uri){ended=null;await api('PUT','/me/player/play');if(play)play.is_playing=true}showTime(0)};
+  try{
+    if(at>3000)await start();
+    else{let went=true;try{await api('POST','/me/player/previous')}catch(e){if(e.rest||e.status!==403)throw e;went=false;await start()}
+      if(went)for(let i=0;i<4;i++){await sleep(500);const n=await getState();if(n&&n.item.uri!==s.uri){play=n;stamp=Date.now();draw(toSong(n.item));break}}}
+  }catch(e){say(e.rest?e.message:explain(e))}
+  busy=false;look(0);showPP();showButtons();
+};
 $('pp').onclick=async()=>{try{if(cur&&ended===cur.uri){await api('PUT','/me/player/seek?position_ms=0');ended=null}await api('PUT','/me/player/'+(play&&play.is_playing?'pause':'play'));await sleep(300);poll()}catch(e){say(explain(e))}};
 /* songs picked in Filter are ordered here; anything else uses Spotify's own shuffle */
 /* off, then on, then smart (new songs mixed in), then off again */
@@ -711,7 +731,7 @@ async function choosePlay(){
     for(const [k,v,,t] of fix.slice(0,3))why.append(btn(`${t} (${some({...f,[k]:v}).toLocaleString()} songs)`,()=>setTo(k,v)));
   };
   const go=btn('Play',()=>{const m=matches(f);LS.set('filter',f);$('dlg').close();playSongs(m,f)},true),see=btn('See list',()=>{LS.set('filter',f);songList()});
-  const fill=(d,vals)=>{const n={};for(const v of vals)if(v)n[v]=(n[v]||0)+1;d.replaceChildren(...Object.entries(n).sort((a,b)=>b[1]-a[1]).slice(0,300).map(([v])=>{const o=document.createElement('option');o.value=v;return o}))};
+  const fill=(d,vals)=>{const n={};for(const v of vals)if(v)n[v]=(n[v]||0)+1;d.replaceChildren(...Object.entries(n).sort((a,b)=>a[0].localeCompare(b[0],undefined,{sensitivity:'base',ignorePunctuation:true,numeric:true})).map(([v])=>{const o=document.createElement('option');o.value=v;return o}))};
   function count(){const n=matches(f).length;go.textContent=n?`Play ${n} song${n>1?'s':''}`:'No songs match';go.disabled=see.disabled=!n;why.hidden=!!n;if(!n)explainNone();
     fill(dA,matches({...f,artist:'',album:''}).flatMap(r=>r[3]));fill(dB,matches({...f,album:''}).map(r=>r[4]))}
   $('dB').append(btn('Clear',()=>{for(const k in el){f[k]=BLANK[k];el[k].value=BLANK[k]}f.from3=[];paint.forEach(x=>x());count()}),closeB(),see,go);count();
