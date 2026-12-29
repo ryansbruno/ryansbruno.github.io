@@ -105,7 +105,7 @@ dialog h2{margin:0 0 6px;font-size:20px}dialog p{color:var(--dim);margin:0 0 12p
   <div class="acts"><button id="cut">← Remove</button><button id="skip">Skip</button><button id="keep">Finish →</button></div>
   <div class="where" id="where"></div>
   <div class="where next" id="next"></div>
-  <div class="row"><button id="shuf" aria-pressed="false">Shuffle: off</button><button id="add">Add to…</button><button id="here" hidden>Play in this browser</button><a id="link" target="_blank" rel="noopener" hidden>Open in Spotify</a></div>
+  <div class="row"><button id="shuf" aria-pressed="false">Shuffle: off</button><button id="add">Add / take out</button><button id="here" hidden>Play in this browser</button><a id="link" target="_blank" rel="noopener" hidden>Open in Spotify</a></div>
   <div class="toast"><span id="msg" role="status"></span><button id="undo" hidden>Undo</button></div>
 </main>
 <dialog id="dlg"><h2 id="dT"></h2><p id="dP"></p><div class="list" id="dL"></div><div class="row" id="dB"></div></dialog>
@@ -796,11 +796,25 @@ async function songList(){
 const place=s=>sess&&s?sess.batch.findIndex(r=>s.uris.includes(r[0])||r[1]===s.key):-1;
 const atEnd=s=>sess&&sess.batch.length&&place(s)===sess.batch.length-1;
 /* ---------- add the current song to other playlists ---------- */
+/* takes a song out of one list only. It goes in History like any removal, and a later Skip or Finish won't put it straight back */
+function takeOutButton(b,s,id,name,store){
+  const mine=r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key),tag=s.key+'>'+id;let rec=null;b.textContent='Take out';
+  b.onclick=async()=>{b.disabled=true;try{
+    if(!rec){
+      const found=store.songs.map((r,i)=>[r[0],i,r]).filter(x=>mine(x[2])),uris=[...new Set(found.map(x=>x[0]))];
+      const x={id:s.id,title:s.title,artist:s.artist,at:Date.now(),ok:true,lists:id==='liked'?[]:[{id,name,at:found}],liked:id==='liked'?found.map(f=>f[2]):[]};
+      change(id,false,uris);store.songs=store.songs.filter(r=>!uris.includes(r[0]));
+      LS.set('hist',[x,...LS.get('hist',[])].slice(0,1000));LS.set('nofile',[tag,...LS.get('nofile',[])].slice(0,500));
+      await saveIdx();rec=x;b.textContent='Undo';b.closest('.item').querySelector('small').textContent='Taken out';
+      const left=allRows().some(L=>L.some(mine));say(`Took “${s.title}” out of ${name}.${left?'':' It isn’t in any of your lists now.'}`);
+    }else{const at=rec.at;await restore(at);LS.set('nofile',LS.get('nofile',[]).filter(t=>t!==tag));rec=null;b.textContent='Take out';b.closest('.item').querySelector('small').textContent='It’s in here';say(`Put “${s.title}” back in ${name}.`)}
+  }catch(e){$('dP').textContent=`Couldn’t change ${name}: ${e.message}`}b.disabled=false;showButtons()};
+}
 async function chooseAdd(){
   const s=cur;if(!s)return;
   if(s.type!=='track'||!s.uri.startsWith('spotify:track:')){say('Only regular Spotify songs can be added here.');return}
   if(!await ready())return;
-  dialog(`Add “${s.title}”`,s.artists);
+  dialog(`Where “${s.title}” is saved`,`${s.artists}. Taking it out of one list leaves it in the others, and doesn’t count as sorting it.`);
   let marks=0;const uri=s.uri,mine=r=>s.uris.includes(r[0])||r[1]===s.key;
   for(const [id,name,store] of [['liked','Liked Songs',idx.liked],...Object.entries(idx.lists).map(([id,l])=>[id,l.name,l])]){
     const has=store.songs.some(mine);let added=false,wasSorted=false;
@@ -815,7 +829,7 @@ async function chooseAdd(){
       }catch(e){b.textContent='Try again';$('dP').textContent=`Couldn’t change ${name}: ${e.message}`}
       b.disabled=false;
     });
-    b.disabled=has;line(name,'',b);
+    if(has){takeOutButton(b,s,id,name,store);line(name,'It’s in here',b)}else line(name,'',b);
   }
   $('dB').append(btn('Done',()=>$('dlg').close(),true));
 }
