@@ -422,6 +422,7 @@ async function bestList(s){
 async function fileSong(s){
   await indexReady;const mine=r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key),no=LS.get('nofile',[]);
   if(!idx.liked.songs.some(mine)){if(no.includes(s.key+'>liked'))return{};const t={id:'liked',name:'Liked Songs',store:idx.liked};await putIn(t,s,true);return{t}}
+  if(!LS.get('fit',false))return{};
   const t=await bestList(s);if(!t)return{why:'It’s already in Liked Songs, and no playlist clearly fits.'};
   if(t.store.songs.some(mine))return{why:`It’s already in Liked Songs and ${t.name}.`};
   if(no.includes(s.key+'>'+t.id))return{};
@@ -728,13 +729,13 @@ const closeB=()=>btn('Close',()=>$('dlg').close());
 async function ready(){await sortedReady;if(idx&&idx.done)return true;dialog('One moment','Reading your playlists. The first time can take a minute or two.');try{await indexReady;return true}catch(e){$('dP').textContent=e.rest?e.message:'Couldn’t read your playlists: '+e.message;$('dB').append(btn('Try again',()=>{$('dlg').close();startIndex()},true),closeB());return false}}
 async function chooseLists(){
   if(!await ready())return;
-  dialog('Your playlists','Remove always takes a song out of Liked Songs and every playlist here. The ticks are only about songs you keep: a ticked playlist can be given ones that fit its genre, and an unticked one is never added to unless you do it yourself.');
+  dialog('Your playlists','Remove always takes a song out of Liked Songs and every playlist here. The ticks only matter if you turn on “Also add them to a playlist that fits” below.');
   const off=new Set(LS.get('protect',[]));
   for(const [id,l] of Object.entries(idx.lists)){const c=document.createElement('input');c.type='checkbox';c.checked=!off.has(id);c.onchange=()=>c.checked?off.delete(id):off.add(id);line(l.name,l.songs.length+' songs',c,true)}
-  const opt=(k,a,b)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,true);line(a,b,c,true);return c};
-  const w=opt('wait','Wait for me after each song','Songs you start here pause at the end until you’ve said what to do with them. Songs you start in Spotify itself play on as normal'),sv=opt('save','Save songs I keep','To Liked Songs, or if it’s already there, to the playlist that fits its genre');
+  const opt=(k,a,b,d=true)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,d);line(a,b,c,true);return c};
+  const w=opt('wait','Wait for me after each song','Songs you start here pause at the end until you’ve said what to do with them. Songs you start in Spotify itself play on as normal'),sv=opt('save','Add songs I keep to Liked Songs','Skip, Finish and Keep all add the song if it isn’t there yet'),ft=opt('fit','Also add them to a playlist that fits','If a song is already in Liked Songs, it goes to a ticked playlist that suits its genre. Off means you decide',false);
   const tw=opt('two','Keep Sorted and Unsorted playlists',LS.get('bak')&&two()?`Songs in Sorted: ${synced.size}. In Unsorted: ${un.map.size}. Songs move over as you sort them.${bakErr?' The latest changes aren’t saved yet.':''}`:'Two private playlists in your Spotify. Songs move over as you sort them.');
-  $('dB').append(btn('Find duplicates',dupes),btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
+  $('dB').append(btn('Find duplicates',dupes),btn('Save',()=>{const was=two();LS.set('two',tw.checked);if(!was&&tw.checked)pull().catch(e=>say(explain(e)));LS.set('wait',w.checked);LS.set('save',sv.checked);LS.set('fit',ft.checked);LS.set('protect',[...off]);LS.set('ready',true);showButtons();$('dlg').close();say('Saved.')},true));
 }
 /* ---------- filter: choose which songs to go through ---------- */
 let sess=null;
@@ -866,7 +867,12 @@ async function restoreMany(recs){
     if(x.key)sorted.add(x.key);if(sess)sess.gone.delete(songKey(x.title,x.artist))}
   await dbSet('sorted',[...sorted]);LS.set('hist',LS.get('hist',[]).filter(x=>!ids.has(x.at)));await saveIdx();showButtons();
 }
-async function keepMany(rows){await sortedReady;const ks=[];for(const r of rows)if(!sorted.has(r[1])){sorted.add(r[1]);ks.push(r[1]);record('Sorted','Sorted',[r[2],r[3].join(', '),r[0]])}await dbSet('sorted',[...sorted]);pushSoon();showButtons();return ks}
+async function keepMany(rows){
+  await sortedReady;await indexReady;const ks=[],have=new Set(idx.liked.songs.map(r=>r[1])),no=new Set(LS.get('nofile',[])),add=[];
+  for(const r of rows){if(!sorted.has(r[1])){sorted.add(r[1]);ks.push(r[1]);record('Sorted','Sorted',[r[2],r[3].join(', '),r[0]])}
+    if(saving()&&!have.has(r[1])&&!no.has(r[1]+'>liked')&&r[0].startsWith('spotify:track:')){have.add(r[1]);add.push(r)}}
+  await dbSet('sorted',[...sorted]);if(add.length){change('liked',true,add.map(r=>r[0]));idx.liked.songs.push(...add);await saveIdx()}pushSoon();showButtons();return{ks,add};
+}
 /* the next 100 songs are already with Spotify, so send a fresh list if any of them were just dealt with */
 async function freshQueue(){
   const s=sess;if(!s||busy)return;const i=place(cur),out=r=>s.gone.has(r[1])||(s.no&&sorted.has(r[1])),after=s.batch.slice(i+1),here=i>=0&&out(s.batch[i]);
@@ -880,12 +886,12 @@ function askMany(kind,rows,what){
     go.disabled=true;const list=pick();
     try{
       if(cut){const recs=await removeMany(list);$('dlg').close();showButtons();await freshQueue();say(`Removed ${plural(recs.length)}${what}. They count as sorted.`,null,async()=>{await restoreMany(recs);say(`Put ${plural(recs.length)} back.`)})}
-      else{const ks=await keepMany(list);$('dlg').close();await freshQueue();say(`Marked ${plural(ks.length)}${what} as sorted.`,null,async()=>{for(const k of ks){sorted.delete(k)}await dbSet('sorted',[...sorted]);pushSoon();showButtons();say(`${plural(ks.length)} unsorted again.`)})}
+      else{const {ks,add}=await keepMany(list);$('dlg').close();await freshQueue();say(`Marked ${plural(ks.length)}${what} as sorted${add.length?` and added ${add.length.toLocaleString()} to Liked Songs`:''}.`,null,async()=>{for(const k of ks){sorted.delete(k)}if(add.length){const u=new Set(add.map(r=>r[0]));change('liked',false,[...u]);idx.liked.songs=idx.liked.songs.filter(r=>!u.has(r[0]));await saveIdx()}await dbSet('sorted',[...sorted]);pushSoon();showButtons();say(`${plural(ks.length)} unsorted again.`)})}
     }catch(e){go.disabled=false;$('dP').textContent=explain(e)}
   },true);
   const pick=()=>cut?(skip?rows.filter(r=>!sorted.has(r[1])):rows):rows.filter(r=>!sorted.has(r[1]));
   const paint=()=>{const n=pick().length;$('dT').textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}?`:'Nothing to change';go.textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}`:'Nothing to change';go.disabled=!n;
-    $('dP').textContent=cut?`Everything listed here${what} comes out of Liked Songs and all your playlists. You can undo it right after, or put songs back one by one from History.`:`Everything listed here${what} stays where it is and counts as sorted.`;
+    $('dP').textContent=cut?`Everything listed here${what} comes out of Liked Songs and all your playlists. You can undo it right after, or put songs back one by one from History.`:`Everything listed here${what} stays where it is${saving()?', is added to Liked Songs if it isn’t there yet,':''} and counts as sorted.`;
     L.replaceChildren();if(cut&&kept.length){const c=document.createElement('input');c.type='checkbox';c.checked=skip;c.onchange=()=>{skip=c.checked;paint()};line(`Leave out the ${plural(kept.length)} you’ve already kept`,'',c,true)}
     for(const r of pick().slice(0,400)){const d=document.createElement('div');d.className='song';d.textContent=r[2];const m=document.createElement('small');m.textContent=[r[3].join(', '),r[4]].filter(Boolean).join(' · ');d.append(m);L.append(d)}if(n>400){const d=document.createElement('p');d.textContent=`and ${(n-400).toLocaleString()} more`;L.append(d)}};
   paint();$('dB').append(btn('Go back',songList),go);
