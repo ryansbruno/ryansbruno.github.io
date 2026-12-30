@@ -304,6 +304,13 @@ function finishOld(){
   if(c)LS.set('hist',h);if(n)saveIdx();
 }
 /* "Remove" on a stand-in used to only block it, leaving the real song in your lists. Those were removals, so carry them out */
+/* Remove used to skip unticked playlists. Finish the ones that were left behind there, unless they were taken out of one list on purpose, kept since, or added again later */
+async function finishUnticked(){
+  await sortedReady;if(LS.get('fixed3'))return;const one=new Set(LS.get('nofile',[]).map(t=>rekey(t.slice(0,t.lastIndexOf('>'))))),off=new Set(LS.get('protect',[])),at=new Map();
+  for(const h of LS.get('hist',[]))if(!h.dup){const k=songKey(h.title,h.artist);if(!at.has(k))at.set(k,h.at)}
+  const rows=new Map();for(const [id,l] of Object.entries(idx.lists))if(off.has(id))for(const r of l.songs)if(at.has(r[1])&&!one.has(r[1])&&!sorted.has(r[1])&&!(Date.parse(r[8]||r[6])>at.get(r[1])))rows.set(r[1],r);
+  LS.set('fixed3',true);if(rows.size){const list=[...rows.values()];await removeMany(list);showButtons();say(`Finished removing ${plural(list.length)} that had been left in other playlists: ${list.slice(0,4).map(r=>r[2]).join(', ')}${list.length>4?' and more':''}.`)}
+}
 async function finishBlocked(){
   await blockedReady;await sortedReady;if(LS.get('fixed2'))return;const by=new Map();for(const L of allRows())for(const r of L){const k=soft(r[2],r[3][0]);if(!by.has(k))by.set(k,new Map());by.get(k).set(r[1],r)}
   let n=0;for(const [k,[t,a]] of [...blocked]){const m=by.get(soft(t,String(a).split(', ')[0]))||by.get(soft(t,a));if(!m||m.size!==1)continue;const r=[...m.values()][0];if(!sorted.has(r[1])){await removeSong({id:r[0].split(':')[2],uris:[r[0]],key:r[1],title:r[2],artist:r[3][0]||''});if(sess)sess.gone.add(r[1]);n++}blocked.delete(k)}
@@ -312,6 +319,8 @@ async function finishBlocked(){
 /* when each song was last taken out of each list here. If a list read from Spotify still has it, and it wasn't added again since, that reading is out of date: leave it out and ask again */
 function tombs(id){const m=new Map();for(const h of LS.get('hist',[]))if(!h.dup)for(const k of (id==='liked'?h.liked.length:h.lists.some(l=>l.id===id))?[songKey(h.title,h.artist),...(id==='liked'?h.liked.map(r=>rekey(r[1])):[])]:[])if(!m.has(k))m.set(k,h.at);return m}
 const saveIdx=()=>{pushSoon();return dbSet('idx-'+idx.user,idx)};
+/* Remove always covers every playlist you made. The ticks only say which playlists may be given songs you keep */
+const everywhere=()=>Object.entries(idx.lists);
 const cleaned=()=>{const off=new Set(LS.get('protect',[]));return Object.entries(idx.lists).filter(([id])=>!off.has(id))};
 
 /* ---------- sorted songs: ones skipped, finished with a right swipe, or added to a playlist here ---------- */
@@ -486,7 +495,7 @@ async function removeSong(s){
   await indexReady;
   const hit=r=>r[0]&&(s.uris.includes(r[0])||r[1]===s.key), rec={id:s.id,title:s.title,artist:s.artist,at:Date.now(),ok:true,lists:[],liked:[]};
   const failed=[];
-  for(const [id,l] of cleaned()){
+  for(const [id,l] of everywhere()){
     const found=l.songs.map((r,i)=>[r[0],i,r]).filter(x=>hit(x[2]));if(!found.length)continue;
     const uris=[...new Set(found.map(x=>x[0]))];
     change(id,false,uris.filter(Boolean));l.songs=l.songs.filter(r=>!uris.includes(r[0]));rec.lists.push({id,name:l.name,at:found});
@@ -590,9 +599,9 @@ function showButtons(){showNext();status();const f=isNew(cur);$('cut').textConte
 function showWhere(){
   const w=$('where');if(!cur){w.textContent='';return}if(!idx||!idx.done){w.textContent='Checking where this song is saved…';return}
   if(isNew(cur)){w.textContent=`You don’t have this song. Add puts it in ${addTarget().name}.`;return}
-  const hit=r=>r[0]&&(cur.uris.includes(r[0])||r[1]===cur.key),off=new Set(LS.get('protect',[])),yes=[],no=[];if(idx.liked.songs.some(hit))yes.push('Liked Songs');
+  const hit=r=>r[0]&&(cur.uris.includes(r[0])||r[1]===cur.key),off=new Set(),yes=[],no=[];if(idx.liked.songs.some(hit))yes.push('Liked Songs');
   for(const [id,l] of Object.entries(idx.lists))if(l.songs.some(hit))(off.has(id)?no:yes).push(l.name);
-  w.textContent=(yes.length?'Remove takes it out of '+yes.join(', ')+'.':'It isn’t in Liked Songs or a playlist you’re cleaning.')+(no.length?' It stays in '+no.join(', ')+'.':'');
+  w.textContent=(yes.length?'Remove takes it out of '+yes.join(', ')+'.':'It isn’t in Liked Songs or any of your playlists.')+(no.length?' It stays in '+no.join(', ')+'.':'');
 }
 /* dragging the bar moves through the song */
 let sliding=false;const clock=ms=>{const t=Math.max(0,Math.floor(ms/1000));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
@@ -719,7 +728,7 @@ const closeB=()=>btn('Close',()=>$('dlg').close());
 async function ready(){await sortedReady;if(idx&&idx.done)return true;dialog('One moment','Reading your playlists. The first time can take a minute or two.');try{await indexReady;return true}catch(e){$('dP').textContent=e.rest?e.message:'Couldn’t read your playlists: '+e.message;$('dB').append(btn('Try again',()=>{$('dlg').close();startIndex()},true),closeB());return false}}
 async function chooseLists(){
   if(!await ready())return;
-  dialog('Your playlists','Swiping left removes a song from Liked Songs and every ticked playlist, and songs you keep can be added to them. Untick any you want left alone.');
+  dialog('Your playlists','Remove always takes a song out of Liked Songs and every playlist here. The ticks are only about songs you keep: a ticked playlist can be given ones that fit its genre, and an unticked one is never added to unless you do it yourself.');
   const off=new Set(LS.get('protect',[]));
   for(const [id,l] of Object.entries(idx.lists)){const c=document.createElement('input');c.type='checkbox';c.checked=!off.has(id);c.onchange=()=>c.checked?off.delete(id):off.add(id);line(l.name,l.songs.length+' songs',c,true)}
   const opt=(k,a,b)=>{const c=document.createElement('input');c.type='checkbox';c.checked=LS.get(k,true);line(a,b,c,true);return c};
@@ -840,7 +849,7 @@ function keepHist(recs){const h=[...recs,...LS.get('hist',[])];if(h.length>4000)
 const plural=(n,w='song')=>`${n.toLocaleString()} ${w}${n===1?'':'s'}`;
 async function removeMany(rows){
   await indexReady;const at=Date.now(),recs=new Map();rows.forEach((r,i)=>{if(!recs.has(r[1]))recs.set(r[1],{id:r[0].split(':')[2],title:r[2],artist:r[3][0]||'',at:at+i,ok:true,lists:[],liked:[]})});
-  for(const [id,l] of cleaned()){
+  for(const [id,l] of everywhere()){
     const uris=new Set();l.songs.forEach((r,i)=>{const x=recs.get(r[1]);if(!x||!r[0])return;uris.add(r[0]);let e=x.lists.find(e=>e.id===id);if(!e)x.lists.push(e={id,name:l.name,at:[]});e.at.push([r[0],i,r])});
     if(uris.size){change(id,false,[...uris]);l.songs=l.songs.filter(r=>!uris.has(r[0]))}
   }
@@ -876,7 +885,7 @@ function askMany(kind,rows,what){
   },true);
   const pick=()=>cut?(skip?rows.filter(r=>!sorted.has(r[1])):rows):rows.filter(r=>!sorted.has(r[1]));
   const paint=()=>{const n=pick().length;$('dT').textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}?`:'Nothing to change';go.textContent=n?`${cut?'Remove':'Keep'} ${plural(n)}`:'Nothing to change';go.disabled=!n;
-    $('dP').textContent=cut?`Everything listed here${what} comes out of Liked Songs and every playlist you’ve ticked. You can undo it right after, or put songs back one by one from History.`:`Everything listed here${what} stays where it is and counts as sorted.`;
+    $('dP').textContent=cut?`Everything listed here${what} comes out of Liked Songs and all your playlists. You can undo it right after, or put songs back one by one from History.`:`Everything listed here${what} stays where it is and counts as sorted.`;
     L.replaceChildren();if(cut&&kept.length){const c=document.createElement('input');c.type='checkbox';c.checked=skip;c.onchange=()=>{skip=c.checked;paint()};line(`Leave out the ${plural(kept.length)} you’ve already kept`,'',c,true)}
     for(const r of pick().slice(0,400)){const d=document.createElement('div');d.className='song';d.textContent=r[2];const m=document.createElement('small');m.textContent=[r[3].join(', '),r[4]].filter(Boolean).join(' · ');d.append(m);L.append(d)}if(n>400){const d=document.createElement('p');d.textContent=`and ${(n-400).toLocaleString()} more`;L.append(d)}};
   paint();$('dB').append(btn('Go back',songList),go);
@@ -1013,7 +1022,7 @@ $('cform').onsubmit=e=>{e.preventDefault();const c=$('cid').value.trim();if(!/^[
 let again=null;
 function startIndex(){
   clearTimeout(again);
-  const caughtUp=()=>{seedLog().catch(()=>{});finishOld();finishBlocked().catch(()=>{});boxSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
+  const caughtUp=()=>{seedLog().catch(()=>{});finishOld();finishBlocked().then(finishUnticked).catch(()=>{});boxSoon(1500);showButtons();if(!LS.get('ready')&&!$('dlg').open)chooseLists();if(LS.get('queue',[]).length)drain();if(LS.get('filing',[]).length)drainKeep()};
   const saved=(idx&&idx.done?Promise.resolve(true):openSaved()).catch(()=>false),full=saved.then(async was=>{if(was)caughtUp();if(was&&LS.get('un')&&Date.now()-LS.get('checked',0)<LS.get('checkEvery',9e5)){pushSoon();return}await buildIndex();idx.done=true;if(!was)caughtUp();await pull().then(()=>LS.set('checked',Date.now()),late)});
   indexReady=saved.then(was=>was||full);indexReady.catch(()=>{});
   full.catch(e=>{if(!LS.get('tok'))return;held429=e.rest?e:null;note(e.rest?(idx&&idx.done?'':e.message):'Couldn’t read your playlists: '+e.message);clearTimeout(again);again=setTimeout(startIndex,e.rest?Math.min(Math.max(e.until-Date.now(),0)+2000,2e9):60000)});
